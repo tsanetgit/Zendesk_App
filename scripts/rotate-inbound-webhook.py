@@ -61,7 +61,8 @@ import urllib.request
 import uuid
 
 INTEGRATION_DEFAULT = "tsanet_connect"
-V1_SUNSET = "2027-01-01"   # GET and POST /v1/webhooks stop working
+# PROVISIONAL(tsanetgit/Connect-API-Code#211): the February review may move it.
+V1_SUNSET = "2027-07-31"   # GET and POST /v1/webhooks stop working
 FINDINGS_DEFAULT = "duplicate-tickets.json"
 # The sweep window is the swap's, widened: before, by TSANet's delivery
 # retries (4 more attempts, 10 s doubling, about 150 s in all, per 3.2.5);
@@ -158,7 +159,7 @@ def find_subscription(ts, token, subscription_id, old_path):
     the list is gone, so it is a warning.
     """
     found = {}
-    status, subs = request("GET", f"{ts}/v1/webhooks", bearer=token)  # audit-degrades: v1-webhooks until 2027-01-01 tracked-by tsanetgit/Zendesk_App#101
+    status, subs = request("GET", f"{ts}/v1/webhooks", bearer=token)  # audit-degrades: v1-webhooks until 2027-07-31 tracked-by tsanetgit/Zendesk_App#101
     v1_listed = status == 200
     if v1_listed:
         found.update((s["id"], (s, "v1")) for s in subs)

@@ -111,8 +111,13 @@ def rel_call(version=None):
     return call + ")"
 
 
-JAN1 = datetime.date(2026, 1, 1)      # 365 days before the 2027-01-01 sunset
+JAN1 = datetime.date(2026, 1, 1)      # 365 days before the fixtures' 2027-01-01 sunset
 OCT15 = datetime.date(2026, 10, 15)   # 78 days before it: inside the window
+# The real table's sunset, for the tests that run the whole check. Keep it equal
+# to the dates in scripts/security-audit.py; nothing checks that it is.
+# PROVISIONAL(tsanetgit/Connect-API-Code#211): the February review may move it.
+TABLE_SUNSET = datetime.date(2027, 7, 31)
+TABLE_IN_WINDOW = TABLE_SUNSET - datetime.timedelta(days=78)
 
 
 @pytest.fixture(autouse=True)
@@ -636,7 +641,7 @@ def test_escalation_supersedes_the_marker_and_fails_151(tmp_path):
     root, scan = tree(tmp_path, {
         "zaf-build/assets/main.js":
             baseurl_fn() + "\n" + rel_call() + "  " + marker(until="2099-01-01")})
-    audit.check_deprecated_endpoints(root, scan, today=OCT15)
+    audit.check_deprecated_endpoints(root, scan, today=TABLE_IN_WINDOW)
     r = by_check()
     assert r[DEP_CHECK]["status"] == "FAIL"
     assert "threshold" in r[DEP_CHECK]["detail"]
@@ -1285,7 +1290,7 @@ def test_marker_ahead_of_a_marked_call_is_not_called_a_duplicate_230(tmp_path):
     (DEGRADES, JAN1, DEGRADES_CHECK,
      "deliberate call(s) that do NOT survive their sunset"),
     (None, JAN1, DELIBERATE_CHECK, "deliberate call(s) still in the tree"),
-    (None, datetime.date(2026, 10, 3), DELIBERATE_CHECK,
+    (None, TABLE_SUNSET - datetime.timedelta(days=90), DELIBERATE_CHECK,
      "marker(s) no longer excusing"),
 ], ids=["degrading", "still-marked", "superseded"])
 def test_every_count_matches_its_list_on_a_duplicated_scan_194(
@@ -1307,7 +1312,8 @@ def test_every_count_matches_its_list_on_a_duplicated_scan_194(
     dedupes scan.paths itself, this input stops duplicating and this test
     goes vacuous."""
     body = (anchor_block(V1) + "\n" + rel_call() + "  "
-            + marker(kind=kind, until=None if kind else "2026-12-31",
+            + marker(kind=kind, until=None if kind else
+                     (TABLE_SUNSET - datetime.timedelta(days=1)).isoformat(),
                      tracker="#101" if kind else None))
     root, scan = tree(tmp_path, {"zaf-build/assets/main.js": body})
     scan = scan._replace(paths=scan.paths * 2)

@@ -72,7 +72,7 @@
       // migrated (tsanetgit/Zendesk_App#101), and asking only v2 today would
       // report push-not-registered for every existing install.
       //
-      // The 2027-01-01 sunset is NOT handled here. Once GET /v1/webhooks is
+      // The 2027-07-31 sunset is NOT handled here. Once GET /v1/webhooks is
       // removed its call rejects on every run, so `complete` is never true and
       // the predicate below collapses to a constant: EVERY install reads as
       // push-registered, migrated or not. The poller stays a fallback for
@@ -93,7 +93,7 @@
         // so `found || !complete` is constant true and the v2 answer is
         // discarded rather than used. Deleting this call is what ends it, and
         // that is tsanetgit/Zendesk_App#153.
-        tsanetGet('/webhooks').catch(function() { return null; }), // audit-degrades: v1-webhooks until 2027-01-01 tracked-by tsanetgit/Zendesk_App#153
+        tsanetGet('/webhooks').catch(function() { return null; }), // audit-degrades: v1-webhooks until 2027-07-31 tracked-by tsanetgit/Zendesk_App#153
         tsanetGet('/webhooks', 'v2').catch(function() { return null; })
       ]).then(function(lists) {
         var reachable = lists.filter(function(l) { return Array.isArray(l); });

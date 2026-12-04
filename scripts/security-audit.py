@@ -919,7 +919,7 @@ SCANNED_SUFFIXES = (".js", ".json", ".py", ".html")
 
 # How a call to a sunsetting endpoint declares that it is deliberate:
 #
-#     tsanetGet('/webhooks')   // audit-allow: v1-webhooks until 2027-01-01
+#     tsanetGet('/webhooks')   // audit-allow: v1-webhooks until 2027-07-31
 #
 # Every use is a claim that the call survives its sunset, reviewable in the
 # diff that adds it because it sits on the call rather than in a list
@@ -1280,8 +1280,9 @@ def _excuses(marker, key, sunset, today=None):
 
     Naming the right key and sitting in the right place is not enough (#151).
     A marker must also be dated and unexpired, and it stops excusing once the
-    sunset is close enough that the suite would escalate, so the scheduled
-    2026-10-03 FAIL cannot be deferred by writing a later date.
+    sunset is close enough that the suite would escalate, so the FAIL scheduled
+    SUNSET_FAIL_WITHIN_DAYS before the sunset cannot be deferred by writing a
+    later date.
     """
     # Only audit-allow clears. audit-degrades is an annotation: it says the call
     # is deliberate AND that it does not survive, so the call keeps reporting.
@@ -1464,6 +1465,10 @@ def check_deprecated_endpoints(root, scan, today=None):
     v1_base = r"""connect2\.tsanet\.(?:net|org)/v1|\|\|\s*['"]v1['"]"""
     # _Deprecated(pattern, needs_v1_base, key, label, sunset, repl)
     #
+    # Sunsets from tsanetgit/Connect-API-Code#261. The webhook date is
+    # PROVISIONAL(tsanetgit/Connect-API-Code#211): the February review may move
+    # it; move V1_SUNSET in rotate-inbound-webhook.py and the markers with it.
+    #
     # `key` is the name an audit-allow marker must use to excuse this entry.
     # The two webhook entries share one key on purpose: they are two spellings
     # of the same endpoint, so one marker covers the call however it is written.
@@ -1476,7 +1481,7 @@ def check_deprecated_endpoints(root, scan, today=None):
     deprecated = [
         _Deprecated(r"/collaboration-requests\?", True, "v1-collaboration-list",
          "GET /v1/collaboration-requests (list)",
-         "2027-01-01", "GET /v2/collaboration-requests"),
+         "2027-07-31", "GET /v2/collaboration-requests"),
         # The lookahead is what makes a relative path readable as versioned:
         # tsanetGet('/webhooks') resolves to v1 through baseUrl's default and
         # counts, tsanetGet('/webhooks', 'v2') names its version and does not.
@@ -1486,7 +1491,7 @@ def check_deprecated_endpoints(root, scan, today=None):
         # files, where a backtick is a template literal and tsanetGet(`/webhooks`)
         # is an ordinary call. Omitting it left that form invisible to the scan.
         _Deprecated(r"""['"`]/webhooks['"`](?!\s*,\s*['"`]v2['"`])""", True, "v1-webhooks",
-         "v1 webhook registration/list", "2027-01-01", "/v2/webhooks"),
+         "v1 webhook registration/list", "2027-07-31", "/v2/webhooks"),
         # A URL expression joins the path to something without a space
         # (f"{ts}/v1/webhooks", "https://host/v1/webhooks"); prose puts a space
         # in front of it ("GET /v1/webhooks returned ..."). That is a shape
@@ -1508,7 +1513,7 @@ def check_deprecated_endpoints(root, scan, today=None):
         # placeholder (/{suffix}), a literal sub-path, or an id joined on with
         # + or %s still flags: failing closed beats guessing.
         _Deprecated(r"(?<!\s)/v1/webhooks(?!/(?:\d|\$?\{[^}]*id\b[^}]*\}))", False, "v1-webhooks",
-         "v1 webhook registration/list", "2027-01-01", "/v2/webhooks"),
+         "v1 webhook registration/list", "2027-07-31", "/v2/webhooks"),
     ]
     found = []
     hit_dates = []

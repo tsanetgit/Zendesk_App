@@ -839,7 +839,7 @@ function syncInboundCases() {
   loadCollaborations();
 
   // v2 because GET /v1/collaboration-requests is deprecated with x-sunset
-  // 2027-01-01. The /list form is the one to use: it returns a plain array
+  // 2027-07-31. The /list form is the one to use: it returns a plain array
   // like v1 did, where GET /v2/collaboration-requests wraps results in a
   // PagedResponse and would put pagination into a polling loop for no gain.
   tsanetGet('/collaboration-requests/list?type=INBOUND', 'v2').then(function(cases) {

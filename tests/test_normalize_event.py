@@ -1,6 +1,6 @@
 """flow_handle_ping must accept v1 flat and v2 CloudEvents deliveries.
 
-tsanetgit/Zendesk_App#101: v1 webhooks sunset on 2027-01-01. While members
+tsanetgit/Zendesk_App#101: v1 webhooks sunset on 2027-07-31. While members
 move their subscriptions, one bundle must handle both shapes, and only the
 creation event may create a ticket (the allowlist from #86).
 
