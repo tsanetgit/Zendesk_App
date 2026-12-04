@@ -113,8 +113,9 @@ def rel_call(version=None):
 
 JAN1 = datetime.date(2026, 1, 1)      # 365 days before the fixtures' 2027-01-01 sunset
 OCT15 = datetime.date(2026, 10, 15)   # 78 days before it: inside the window
-# The real table's sunset, for the tests that run the whole check. Keep it equal
-# to the dates in scripts/security-audit.py; nothing checks that it is.
+# The real table's sunset, for the tests that run the whole check.
+# test_table_sunset_is_the_audits_and_the_rotation_scripts keeps it equal to
+# the audit's webhook date and rotate-inbound-webhook.py's V1_SUNSET.
 # PROVISIONAL(tsanetgit/Connect-API-Code#211): the February review may move it.
 TABLE_SUNSET = datetime.date(2027, 7, 31)
 TABLE_IN_WINDOW = TABLE_SUNSET - datetime.timedelta(days=78)
@@ -635,6 +636,19 @@ def test_marked_call_is_cleared_but_still_reported_151(tmp_path):
     assert r[DEP_CHECK]["status"] == "PASS"
     assert r[DELIBERATE_CHECK]["status"] == "WARN"
     assert "v1-webhooks" not in r[STALE_CHECK]["detail"]
+
+
+def test_table_sunset_is_the_audits_and_the_rotation_scripts(tmp_path):
+    """The webhook sunset lives in three places: the audit's table,
+    rotate-inbound-webhook.py's V1_SUNSET and TABLE_SUNSET above. Moving one
+    without the others must fail here, not pass quietly (#254 review)."""
+    root, scan = tree(tmp_path, {
+        "zaf-build/assets/main.js": baseurl_fn() + "\n" + rel_call()})
+    audit.check_deprecated_endpoints(root, scan, today=JAN1)
+    detail = by_check()[DEP_CHECK]["detail"]
+    assert f"(sunset {TABLE_SUNSET.isoformat()}, use /v2/webhooks)" in detail
+    rotate = _load(REPO / "scripts" / "rotate-inbound-webhook.py", "rotate_sunset")
+    assert rotate.V1_SUNSET == TABLE_SUNSET.isoformat()
 
 
 def test_escalation_supersedes_the_marker_and_fails_151(tmp_path):
