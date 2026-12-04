@@ -80,7 +80,8 @@ The script:
 2. Finds the TSANet subscription whose `callbackUrl` points at it, on v1 or
    v2 (pass `--subscription-id` if none does). If two already point at it,
    each case is getting two tickets now, so it stops: delete the extra one
-   first. Until the 2027-01-01 sunset it also stops if it can't list v1
+   first. Until the 2027-07-31 sunset (provisional,
+   tsanetgit/Connect-API-Code#211) it also stops if it can't list v1
    subscriptions; after it, it looks on v2 only, and a v1 subscription has
    to be moved by hand (see *Manual fallback*).
 3. Checks that the subscription is active (a v2 subscription can't be
@@ -178,7 +179,7 @@ the subscription registration from Quick Start Step 4d (on `/v2/webhooks`,
 with the old subscription's event types under their v2 names), and:
 
 ```bash
-# list subscriptions to find the old id: v2 first, then v1 (until 2027-01-01)
+# list subscriptions to find the old id: v2 first, then v1 (until 2027-07-31)
 curl -H "Authorization: Bearer $TSANET_TOKEN" "https://$TSANET_HOST/v2/webhooks"
 curl -H "Authorization: Bearer $TSANET_TOKEN" "https://$TSANET_HOST/v1/webhooks"
 
@@ -367,7 +368,8 @@ tripwire.
 ## Versioning note
 
 The v1 webhook list and create calls (`/v1/webhooks`) are deprecated with a
-sunset of 2027-01-01 in favor of `/v2/webhooks` (CloudEvents payloads). The
-script always registers the replacement on v2, so rotating a v1 install also
-moves it to v2. It deletes through `DELETE /v1/webhooks/{id}`, which is not
-deprecated and is the only delete for either version.
+sunset of 2027-07-31 (provisional, tsanetgit/Connect-API-Code#211) in favor
+of `/v2/webhooks` (CloudEvents payloads). The script always registers the
+replacement on v2, so rotating a v1 install also moves it to v2. It deletes
+through `DELETE /v1/webhooks/{id}`, which is not deprecated and is the only
+delete for either version.

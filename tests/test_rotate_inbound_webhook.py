@@ -14,7 +14,7 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TS = "https://tsanet.example"
-V1_LIST = f"{TS}/v1/webhooks"  # audit-degrades: v1-webhooks until 2027-01-01 tracked-by tsanetgit/Zendesk_App#101
+V1_LIST = f"{TS}/v1/webhooks"  # audit-degrades: v1-webhooks until 2027-07-31 tracked-by tsanetgit/Zendesk_App#101
 V2 = f"{TS}/v2/webhooks"
 ZD = "https://sub.zendesk.com"
 ZIS = ZD + "/api/services/zis/inbound_webhooks/generic/tsanet_connect"
