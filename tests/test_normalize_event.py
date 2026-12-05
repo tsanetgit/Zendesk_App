@@ -97,6 +97,15 @@ def test_flow_routes_through_the_normalized_event():
     assert states["GetCollaboration"]["Parameters"] == {"requestToken.$": "$.evt.token"}
     create = states["GuardCreate"]
     assert create["Choices"] == [{"Variable": "$.evt.event", "StringEquals": CREATED,
-                                  "Next": "BuildSubmitter"}]
+                                  "Next": "GuardDirection"}]
     assert create["Default"] == "NoOp"
+    # Issue #255: the member's own submission reads OUTBOUND and must not create a ticket.
+    # A case with no direction still creates one: the IsPresent rule comes first, so the
+    # StringEquals rule never reads a missing path.
+    direction = states["GuardDirection"]
+    assert direction["Choices"] == [
+        {"Variable": "$.collab.direction", "IsPresent": False, "Next": "BuildSubmitter"},
+        {"Variable": "$.collab.direction", "StringEquals": "OUTBOUND", "Next": "NoOp"},
+    ]
+    assert direction["Default"] == "BuildSubmitter"
     assert "$.input." not in json.dumps(flow)
