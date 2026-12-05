@@ -141,10 +141,26 @@
                 {
                   "Variable": "$.evt.event",
                   "StringEquals": "collaboration-request.created",
-                  "Next": "BuildSubmitter"
+                  "Next": "GuardDirection"
                 }
               ],
               "Default": "NoOp"
+            },
+            "GuardDirection": {
+              "Type": "Choice",
+              "Choices": [
+                {
+                  "Variable": "$.collab.direction",
+                  "IsPresent": false,
+                  "Next": "BuildSubmitter"
+                },
+                {
+                  "Variable": "$.collab.direction",
+                  "StringEquals": "OUTBOUND",
+                  "Next": "NoOp"
+                }
+              ],
+              "Default": "BuildSubmitter"
             },
             "NoOp": {
               "Type": "Succeed"

@@ -29,7 +29,9 @@ TSANet webhook ping (V1 flat eventType + requestToken, or V2 CloudEvent type + d
       │              Only fields that differ from the ticket are written; nothing is
       │              written when all match and the tsanet_updated tag is already set.
       └─ no match → GuardCreate                                   (idempotency guard, issue #42)
-                     ├─ event collaboration-request.created     → CreateTicket  new ticket w/ token/status/partner
+                     ├─ event collaboration-request.created     → GuardDirection                (issue #255)
+                     │    ├─ direction OUTBOUND (the member's own case) → NoOp
+                     │    └─ else (INBOUND, or no direction)    → CreateTicket  new ticket w/ token/status/partner
                      └─ else (note.created, other V2 types)     → NoOp   only the creation event may create
 ```
 
@@ -369,6 +371,7 @@ Bundle `tsanet_connect` · template `2019-10-14` · 12 actions, 3 flows, 3 job s
   - `GetCollaboration` (Action) → `action_get_collaboration`
   - `GuardAutoAccept` (Choice)
   - `GuardCreate` (Choice)
+  - `GuardDirection` (Choice)
   - `GuardEventToken` (Choice)
   - `NoOp` (Succeed)
   - `NormalizeEvent` (Action) → `Jq`
