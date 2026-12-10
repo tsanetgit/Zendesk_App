@@ -576,6 +576,9 @@ The sidebar adapts to whether the current ticket is linked to a TSANet collabora
 
 - Inbound cases are created **server-side by ZIS push**. The sidebar's 1-minute poll is a **fallback** that defers to push, so no duplicate ticket is created while push is working.
 - Checks for SLA breaches and adds the `tsanet_sla_breached` tag to overdue tickets.
+
+**When an agent opens a ticket linked to a TSANet case:**
+
 - Mirrors TSANet collaboration notes into the ticket thread as **internal comments**, labelled by direction: **You** for notes you sent, the partner company for notes received. A note that is your own forwarded public reply is skipped so it does not echo back as a duplicate.
 
 > **SLA scope.** The countdown and breach alerting apply only to the **initial acknowledgment** deadline. Once a case is Accepted, Rejected, or Info Requested, TSANet stops tracking the SLA and the countdown disappears.
@@ -594,6 +597,21 @@ Conditions (meet ALL): `Update type` is `Changed`, and `Current tags` includes `
 Action: `Notify user` > `(Assignee)`, subject `TSANet SLA Breached: Action Required`, with a body pointing the agent at the TSANet Connect panel to Accept, Reject, or Request More Info.
 
 The tag is added by the ZAF background poller. TSANet also enforces the acknowledgment SLA on its own servers regardless of any Zendesk-side alerting.
+
+### Optional: a trigger on received note types
+
+TSANet notes carry a note type, such as Partner, Public, Escalation or Status. TSANet owns the list, and it can grow. When the sidebar mirrors a received note that has a type, it:
+
+- shows the type in the comment header, for example `[TSANet Note ← received · Status]`
+- adds a `tsanet-note-type:<code>` line under the note's `tsanet-note-id:` marker
+- then adds the tag `tsanet_note_<code>` to the ticket, for example `tsanet_note_status`, in a separate update after the notes are written, keeping the ticket's other tags. Characters outside `a-z0-9_` in a code become `_` in the tag. If the tag update fails, the sidebar tries it again on its next sync while the ticket stays open. A tag removed afterward, for example by your trigger, is not added back.
+
+Notes you sent, and notes with no type, add no tag. The sidebar mirrors notes when an agent opens the ticket, so the tag, and any trigger on it, arrives then, not when the partner posts the note. Notes mirrored before the app recorded types are not tagged afterward.
+
+Example: **Admin Center > Objects and rules > Business rules > Triggers > Add trigger**.
+
+Conditions (meet ALL): `Update type` is `Changed`, and `Current tags` includes `tsanet_note_status`.
+Actions: what the note should cause, plus `Remove tags` `tsanet_note_status`, so the trigger fires once per received Status note rather than on every later update to the ticket.
 
 ---
 

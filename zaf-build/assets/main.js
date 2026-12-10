@@ -623,6 +623,17 @@ function noteOrigin(note, ourCompany) {
   return { origin: 'unknown', confident: false };
 }
 
+// A note's type as {code, name, tag}, or null when the note has none. `type`
+// is a NoteTypeSelectionDTO {code, displayName}; anything else, or a blank
+// code, reads as untyped. The tag keeps Zendesk's tag characters only.
+function noteTypeOf(note) {
+  var t = note && note.type;
+  var code = t && typeof t === 'object' && typeof t.code === 'string' ? t.code.trim().toLowerCase() : '';
+  if (!code) return null;
+  var name = typeof t.displayName === 'string' && t.displayName.trim() ? t.displayName.trim() : code;
+  return { code: code, name: name, tag: 'tsanet_note_' + code.replace(/[^a-z0-9_]/g, '_') };
+}
+
 function noteAuthorLabel(note, ourCompany) {
   var o = noteOrigin(note, ourCompany);
   if (o.origin === 'system') return { icon: '\u2699 ', who: 'TSANet' };
@@ -683,8 +694,8 @@ function loadNotes(token, container, ourCompany) {
 // note that happens to equal an earlier public comment ("Any update?") is never
 // dropped. Notes added via the Add Note action have no matching public comment and
 // still mirror as before.
-function syncNotesToZendesk(notes, ourCompany) {
-  if (!notes || !notes.length) return;
+function syncNotesOnce(notes, ourCompany) {
+  if (!notes || !notes.length) return Promise.resolve();
 
   // Normalize text so a TSANet note (HTML-wrapped) compares equal to the plain
   // Zendesk comment body it was forwarded from.
@@ -692,13 +703,9 @@ function syncNotesToZendesk(notes, ourCompany) {
     return stripHtml(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  getTicketId().then(function(ticketId) {
+  return getTicketId().then(function(ticketId) {
     // Fetch existing comments to check which notes are already synced
-    client.request({
-      url: '/api/v2/tickets/' + ticketId + '/comments.json?per_page=100',
-      type: 'GET'
-    }).then(function(data) {
-      var comments = data.comments || [];
+    return getTicketComments(ticketId).then(function(comments) {
       var existingBodies = comments.map(function(c) {
         return c.plain_body || '';
       });
@@ -731,10 +738,14 @@ function syncNotesToZendesk(notes, ourCompany) {
         return true;
       });
 
-      if (!unsyncedNotes.length) return;
+      if (!unsyncedNotes.length) return writeNoteTags(ticketId, []);
 
       // Post each unsynced note as an internal comment, sequentially
-      unsyncedNotes.reduce(function(chain, note) {
+      // Type tags (#258) are collected while the notes are written and added
+      // only after the last one, so the sidebar reload a tag write causes
+      // (ticket.tags.changed) finds every note of this sync already written.
+      var pendingTags = [];
+      return unsyncedNotes.reduce(function(chain, note) {
         return chain.then(function() {
           var d = new Date(note.createdAt);
           var dateStr = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
@@ -752,12 +763,21 @@ function syncNotesToZendesk(notes, ourCompany) {
           if (!mine && note.creatorEmail) {
             who += ' (' + note.creatorEmail + ')';
           }
-          var body = '[TSANet Note ' + (mine ? '→ sent' : '← received') + '] ' + who + ' — ' + dateStr
+          // Note Type (#258). The spec: match on `code`, never the display name,
+          // and the code set can grow without an API release. The header shows
+          // the display name for agents; the marker line carries the code. Once
+          // a received typed note is written, the ticket gets the tag
+          // tsanet_note_<code> for members' triggers. Untyped notes get neither.
+          var nt = noteTypeOf(note);
+          var body = '[TSANet Note ' + (mine ? '→ sent' : '← received') +
+            (nt ? ' · ' + nt.name : '') + '] ' + who + ' — ' + dateStr
             + '\n\n' + summary;
           if (description && description !== summary) {
             body += '\n\n' + description;
           }
           body += '\n\ntsanet-note-id:' + note.id;
+          if (nt) { body += '\ntsanet-note-type:' + nt.code; }
+          var typeTag = nt && !mine ? nt.tag : '';
 
           // #178 Half A: attribute non-self content to the shared partner user
           // when one is configured. 'mine' at ANY confidence keeps the acting
@@ -786,14 +806,76 @@ function syncNotesToZendesk(notes, ourCompany) {
           return mirrorPut(attachAuthor).catch(function(e) {
             if (attachAuthor) { return mirrorPut(false); }
             throw e;
+          }).then(function() {
+            // Only once the note is written.
+            if (typeTag && pendingTags.indexOf(typeTag) === -1) pendingTags.push(typeTag);
           }).catch(function(e) {
             console.warn('[TSANet] Note sync failed for note', note.id, e.message);
           });
         });
-      }, Promise.resolve());
+      }, Promise.resolve()).then(function() {
+        return writeNoteTags(ticketId, pendingTags);
+      });
 
     }).catch(function() {}); // silent — best-effort
   }).catch(function() {});
+}
+
+// Every comment on the ticket, oldest first, one cursor page of 100 at a time.
+// The note dedup reads markers from all of them: with only the first 100, a
+// note mirrored later on a long ticket was mirrored again on every sync (#258).
+// 50 pages covers Zendesk's 5,000-comment ticket limit.
+function getTicketComments(ticketId) {
+  var all = [];
+  function page(after, n) {
+    return client.request({
+      url: '/api/v2/tickets/' + ticketId + '/comments.json?page[size]=100' +
+        (after ? '&page[after]=' + encodeURIComponent(after) : ''),
+      type: 'GET'
+    }).then(function(data) {
+      all = all.concat((data && data.comments) || []);
+      var m = data && data.meta;
+      return m && m.has_more && m.after_cursor && n < 50 ? page(m.after_cursor, n + 1) : all;
+    });
+  }
+  return page(null, 1);
+}
+
+// Note type tags (#258), written after a sync's notes. A separate update per
+// tag, because additional_tags is a no-op on this endpoint (see addTicketTag),
+// each in its own catch so a failed tag never reads as a failed sync. A tag
+// whose write failed is kept and tried again on this sidebar's next sync, while
+// the ticket stays open. Only failed writes are kept: a tag that is missing
+// from a mirrored note's ticket may have been removed by a member's trigger
+// (the QUICK_START example removes it), and adding it back would fire that
+// trigger again.
+var _noteTagRetry = [];
+function writeNoteTags(ticketId, tags) {
+  var all = _noteTagRetry.slice();
+  tags.forEach(function(t) { if (all.indexOf(t) === -1) all.push(t); });
+  _noteTagRetry = [];
+  return all.reduce(function(chain, tag) {
+    return chain.then(function() {
+      return addTicketTag(ticketId, tag).catch(function(e) {
+        if (_noteTagRetry.indexOf(tag) === -1) _noteTagRetry.push(tag);
+        console.warn('[TSANet] Note type tag failed:', tag, e && e.message);
+      });
+    });
+  }, Promise.resolve());
+}
+
+// One sync at a time (#258). Two syncs running together each read the ticket's
+// comments before the other writes, so both mirror the same note. Seen on a test
+// instance: the reload after Add Note overlapped a late ticket.tags.changed
+// reload. Calls are queued and run in order, each after the previous one has
+// written its comments and tags, so each reads what the one before it wrote.
+// loadNotes calls this once per collaboration on the ticket, with that case's
+// notes and company, so every queued call runs; none replaces another.
+var _noteSyncChain = Promise.resolve();
+function syncNotesToZendesk(notes, ourCompany) {
+  _noteSyncChain = _noteSyncChain
+    .then(function() { return syncNotesOnce(notes, ourCompany); })
+    .catch(function() {});
 }
 
 // ── Action RBAC (issue #97) ──────────────────────────────────────────────────
