@@ -266,6 +266,8 @@ Agent posts a PUBLIC reply on a TSANet ticket (inbound or outbound)
 
 The flow **reuses `action_ts_note`** (no new action). Loop-safe: the note mirror writes *internal* comments, which never re-fire this *public*-comment trigger.
 
+**Note Type (#258).** `action_ts_note` sends a Connect Note Type with every note, from its `noteType` parameter: `ForwardNote` passes `public`, because what it forwards was posted as a public Zendesk reply (who that reply reaches differs on inbound tickets; see `tsanetgit/Zendesk_App#182`), and `flow_field_action`'s `NoteCase` passes `partner`, because the field-driven Add Note is partner-only. Both codes are among those `GET /v1/note-types` returns. An install picks this up only when the bundle is deployed again from the app (Step 4c in [QUICK_START.md](../QUICK_START.md)).
+
 - **Fail-closed author guard.** `flow_forward_comment` only forwards when `author_role` is `Agent`/`Admin` (the trigger sends `{{current_user.role}}`). An **End-user** public reply never forwards. **Gotcha:** `{{current_user.role}}` renders the literal **`Admin`** (not `Administrator`) — the guard matches `Agent`/`Admin` plus lowercase variants. ZIS `Choice` states only support `StringEquals` (not `StringMatches`), so each accepted value is listed explicitly.
 - **Single-path rule (issue #38).** The ZAF app's public **Add Note** posts only the public comment and lets this trigger deliver it. It must **not** also `POST /notes` itself, or the partner gets the note twice.
 - **Trigger scope.** It fires on `tsanet_inbound` **or** `tsanet_outbound` so public replies forward on both inbound and outbound cases.

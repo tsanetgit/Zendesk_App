@@ -518,7 +518,10 @@
             }
           ],
           "requestBody": {
-            "summary": "{{$.text}}"
+            "summary": "{{$.text}}",
+            "type": {
+              "code": "{{$.noteType}}"
+            }
           }
         }
       }
@@ -730,7 +733,8 @@
               "ActionName": "zis:tsanet_connect:action:action_ts_note",
               "Parameters": {
                 "token.$": "$.ctx.token",
-                "text.$": "$.ctx.text"
+                "text.$": "$.ctx.text",
+                "noteType": "partner"
               },
               "ResultPath": "$.ts",
               "Next": "BuildNoteReceipt",
@@ -855,7 +859,8 @@
               "ActionName": "zis:tsanet_connect:action:action_ts_note",
               "Parameters": {
                 "token.$": "$.input.token",
-                "text.$": "$.input.comment"
+                "text.$": "$.input.comment",
+                "noteType": "public"
               },
               "ResultPath": "$.ts",
               "End": true,
