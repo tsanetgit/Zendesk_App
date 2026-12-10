@@ -116,6 +116,7 @@ function run(fail, throwOnResize, patch) {
   const els = Object.create(null);
   const calls = [];
   const puts = [];     // parsed bodies of Zendesk PUTs, in order
+  let tagRefusals = 0;
   const resizes = [];
   const needed = [];   // content height at each resize, parallel to `resizes`
   let exposed = null;
@@ -219,6 +220,11 @@ function run(fail, throwOnResize, patch) {
         : Promise.resolve({ ticket: {} });
     }
     if (type === 'PUT' && data.indexOf('tags') !== -1) {
+      // 'addTagTwice' refuses the first two note type tag writes: addTicketTag's
+      // write and its one 409 retry, so the tag fails once and the next succeeds.
+      if (fail === 'addTagTwice' && data.indexOf('tsanet_note_') !== -1 && ++tagRefusals <= 2) {
+        return Promise.reject({ status: 409, responseText: 'probe: safe_update conflict' });
+      }
       return fail === 'addTag'
         ? Promise.reject({ status: 409, responseText: 'probe: safe_update conflict' })
         : Promise.resolve({ ticket: {} });
@@ -751,6 +757,28 @@ async function main() {
         (p.ticket.comment && p.ticket.comment.body.endsWith('tsanet-note-id:' + id))).length);
       check('overlapping syncs run in turn and each note is mirrored once',
             JSON.stringify(per) === '[1,1,1]', JSON.stringify(per), '[1,1,1]');
+
+      // A tag write that fails is tried again on the next sync, and only then:
+      // a tag missing from an already-mirrored note's ticket (a trigger may
+      // have removed it) is not added back.
+      const tagPuts = (rr) => rr.puts.filter((p) => Array.isArray(p.ticket.tags) &&
+        p.ticket.tags.some((t) => t.indexOf('tsanet_note_') === 0)).map((p) => p.ticket.tags);
+      const rt = await run('addTagTwice');
+      rt.exposed.syncNotesToZendesk([partnerNote({ id: 930, type: STATUS })], 'Us');
+      await drain(30);
+      rt.exposed.syncNotesToZendesk([partnerNote({ id: 930, type: STATUS })], 'Us');
+      await drain(30);
+      const rtTags = tagPuts(rt);
+      check('a failed tag write is retried on the next sync',
+            rtTags.length === 3 && rtTags[2].indexOf('tsanet_note_status') !== -1,
+            JSON.stringify(rtTags), 'two refused writes, then one with tsanet_note_status');
+      const rn = await run(null);
+      rn.exposed.syncNotesToZendesk([partnerNote({ id: 931, type: STATUS })], 'Us');
+      await drain(30);
+      rn.exposed.syncNotesToZendesk([partnerNote({ id: 931, type: STATUS })], 'Us');
+      await drain(30);
+      check('a tag that was written is not written again on the next sync',
+            tagPuts(rn).length === 1, JSON.stringify(tagPuts(rn)), 'one tag write');
 
       const r3 = await run('addTag');
       w = await mirror(r3, partnerNote({ id: 906, type: STATUS }));

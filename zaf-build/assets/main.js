@@ -734,7 +734,7 @@ function syncNotesOnce(notes, ourCompany) {
         return true;
       });
 
-      if (!unsyncedNotes.length) return;
+      if (!unsyncedNotes.length) return writeNoteTags(ticketId, []);
 
       // Post each unsynced note as an internal comment, sequentially
       // Type tags (#258) are collected while the notes are written and added
@@ -810,20 +810,34 @@ function syncNotesOnce(notes, ourCompany) {
           });
         });
       }, Promise.resolve()).then(function() {
-        // A separate update per tag, because additional_tags is a no-op on this
-        // endpoint (see addTicketTag), each in its own catch so a failed tag
-        // never reads as a failed sync.
-        return pendingTags.reduce(function(chain, tag) {
-          return chain.then(function() {
-            return addTicketTag(ticketId, tag).catch(function(e) {
-              console.warn('[TSANet] Note type tag failed:', tag, e && e.message);
-            });
-          });
-        }, Promise.resolve());
+        return writeNoteTags(ticketId, pendingTags);
       });
 
     }).catch(function() {}); // silent — best-effort
   }).catch(function() {});
+}
+
+// Note type tags (#258), written after a sync's notes. A separate update per
+// tag, because additional_tags is a no-op on this endpoint (see addTicketTag),
+// each in its own catch so a failed tag never reads as a failed sync. A tag
+// whose write failed is kept and tried again on this sidebar's next sync, while
+// the ticket stays open. Only failed writes are kept: a tag that is missing
+// from a mirrored note's ticket may have been removed by a member's trigger
+// (the QUICK_START example removes it), and adding it back would fire that
+// trigger again.
+var _noteTagRetry = [];
+function writeNoteTags(ticketId, tags) {
+  var all = _noteTagRetry.slice();
+  tags.forEach(function(t) { if (all.indexOf(t) === -1) all.push(t); });
+  _noteTagRetry = [];
+  return all.reduce(function(chain, tag) {
+    return chain.then(function() {
+      return addTicketTag(ticketId, tag).catch(function(e) {
+        if (_noteTagRetry.indexOf(tag) === -1) _noteTagRetry.push(tag);
+        console.warn('[TSANet] Note type tag failed:', tag, e && e.message);
+      });
+    });
+  }, Promise.resolve());
 }
 
 // One sync at a time (#258). Two syncs running together each read the ticket's

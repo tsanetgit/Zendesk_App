@@ -604,7 +604,7 @@ TSANet notes carry a note type, such as Partner, Public, Escalation or Status. T
 
 - shows the type in the comment header, for example `[TSANet Note ← received · Status]`
 - adds a `tsanet-note-type:<code>` line under the note's `tsanet-note-id:` marker
-- then adds the tag `tsanet_note_<code>` to the ticket, for example `tsanet_note_status`, in a separate update after the notes are written, keeping the ticket's other tags. Characters outside `a-z0-9_` in a code become `_` in the tag.
+- then adds the tag `tsanet_note_<code>` to the ticket, for example `tsanet_note_status`, in a separate update after the notes are written, keeping the ticket's other tags. Characters outside `a-z0-9_` in a code become `_` in the tag. If the tag update fails, the sidebar tries it again on its next sync while the ticket stays open. A tag removed afterward, for example by your trigger, is not added back.
 
 Notes you sent, and notes with no type, add no tag. The sidebar mirrors notes when an agent opens the ticket, so the tag, and any trigger on it, arrives then, not when the partner posts the note. Notes mirrored before the app recorded types are not tagged afterward.
 
