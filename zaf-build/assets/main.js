@@ -1398,10 +1398,13 @@ var _noteTypes = null;
 function loadNoteTypes() {
   if (!_noteTypes) {
     _noteTypes = tsanetGet('/note-types').then(function(list) {
-      return (Array.isArray(list) ? list : []).filter(function(t) {
+      var types = (Array.isArray(list) ? list : []).filter(function(t) {
         return t && typeof t.code === 'string' && t.code.trim() &&
           t.code.trim().toLowerCase() !== 'public';
       });
+      // An empty or malformed list is not kept either: the next dialog asks again.
+      if (!types.length) _noteTypes = null;
+      return types;
     }).catch(function() { _noteTypes = null; return []; });
   }
   return _noteTypes;

@@ -98,6 +98,7 @@ function makeElement(id) {
   // children in a browser, and the model has to agree or the two paths disagree about
   // what is on screen.
   const children = [];
+  const listeners = Object.create(null);
   let html = '';
   return {
     id,
@@ -107,7 +108,10 @@ function makeElement(id) {
     get innerHTML() { return html; },
     set innerHTML(v) { html = String(v == null ? '' : v); children.length = 0; },
     classList: { add() {}, remove() {}, contains() { return false; } },
-    addEventListener() {}, removeEventListener() {},
+    // Listeners are recorded so a probe can fire the app's own handlers.
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener() {},
+    fire(type) { (listeners[type] || []).forEach((fn) => fn({ type, target: this })); },
     appendChild(c) { children.push(c); return c; },
     insertBefore(c) { children.push(c); return c; },
     removeChild() {},
@@ -752,6 +756,66 @@ async function main() {
       check('a failed type list is empty and is fetched again next time',
             JSON.stringify(failed) === '[]' && JSON.stringify(retried.map((t) => t.code)) === '["status"]',
             JSON.stringify({ failed, retried }), 'first [] then ["status"]');
+
+      // An entry without a usable code is dropped, and a list that ends up empty
+      // (or is not an array) is not kept: the next dialog fetches again.
+      const r3 = await run(null);
+      NOTE_TYPES = [{ code: '' }, { displayName: 'No code' }, { code: 42 }, null, { code: ' status ' }];
+      const cleaned = await r3.exposed.loadNoteTypes();
+      check('a type with a missing or blank code is dropped',
+            JSON.stringify(cleaned.map((t) => t.code.trim())) === '["status"]',
+            JSON.stringify(cleaned), '["status"]');
+      const r4 = await run(null);
+      NOTE_TYPES = [];
+      const none = await r4.exposed.loadNoteTypes();
+      NOTE_TYPES = { types: [] };
+      const notArray = await r4.exposed.loadNoteTypes();
+      NOTE_TYPES = [{ code: 'status', displayName: 'Status' }];
+      const after = await r4.exposed.loadNoteTypes();
+      check('an empty or non-array type list is fetched again next time',
+            JSON.stringify([none, notArray]) === '[[],[]]' && JSON.stringify(after.map((t) => t.code)) === '["status"]',
+            JSON.stringify({ none, notArray, after }), '[] and [] then ["status"]');
+      NOTE_TYPES = [{ code: 'partner', displayName: 'Partner' }, { code: 'public', displayName: 'Public' },
+                    { code: 'escalation', displayName: 'Escalation' }, { code: 'status', displayName: 'Status' }];
+
+      // The dialog end to end, through its own handlers: the list defaults to
+      // Partner and stays hidden under Internal; choosing Partner only (the radio
+      // change event) shows it; OK sends the selected type.
+      const r5 = await run(null);
+      const el5 = (id) => r5.els[id] || (r5.els[id] = makeElement(id));
+      const pw = el5('modal-public-wrap');
+      const radios = ['internal', 'partner', 'public'].map((v) => ({ value: v, checked: false }));
+      pw.querySelector = (q) => q.indexOf(':checked') !== -1 ? (radios.find((rd) => rd.checked) || null)
+        : (radios.find((rd) => q.indexOf('"' + rd.value + '"') !== -1) || null);
+      const ts = el5('modal-note-type');
+      Object.defineProperty(ts, 'options', { get: () => ts.children });
+      Object.defineProperty(ts, 'value', {
+        get: () => ((ts.children.find((o) => o.selected) || ts.children[0] || {}).value) || '',
+        set: (v) => ts.children.forEach((o) => { o.selected = o.value === v; })
+      });
+      const tw = el5('modal-type-wrap');
+      const send = async (pick) => {
+        r5.tsPosts.length = 0;
+        r5.exposed.handleAddNote('probe-token');
+        await drain(10);
+        const before = { wrap: tw.style.display, value: ts.value };
+        radios.forEach((rd) => { rd.checked = rd.value === 'partner'; });
+        pw.fire('change');
+        const shownAs = tw.style.display;
+        if (pick) ts.value = pick;
+        el5('modal-input').value = 'Dialog ' + (pick || 'default');
+        el5('modal-ok').fire('click');
+        await drain(10);
+        const sent = r5.tsPosts.filter((b) => b && b.summary === 'Dialog ' + (pick || 'default'));
+        return { before, shownAs, types: sent.map((b) => b.type) };
+      };
+      const asDefault = await send(null);
+      const asPicked = await send('escalation');
+      check('the dialog defaults to Partner, and OK sends the type shown',
+            JSON.stringify(asDefault) === JSON.stringify({ before: { wrap: 'none', value: 'partner' }, shownAs: 'block', types: [{ code: 'partner' }] }) &&
+            JSON.stringify(asPicked.types) === '[{"code":"escalation"}]',
+            JSON.stringify({ asDefault, asPicked }),
+            'hidden under Internal with partner selected; shown after the change; {code:partner}, then {code:escalation}');
     }
   }
 
