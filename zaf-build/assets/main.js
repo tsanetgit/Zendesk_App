@@ -1338,7 +1338,11 @@ function syncNoteTypeChoice() {
   var sel = document.getElementById('modal-note-type');
   var pubWrap = document.getElementById('modal-public-wrap');
   var checked = pubWrap && pubWrap.querySelector('input[name="modal-visibility"]:checked');
-  if (wrap) wrap.style.display = checked && checked.value === 'partner' && sel && sel.options && sel.options.length ? 'block' : 'none';
+  if (!wrap) return;
+  var want = checked && checked.value === 'partner' && sel && sel.options && sel.options.length ? 'block' : 'none';
+  // The list changes the dialog's height, also when it appears after the
+  // note-types request resolves, so the panel is refit (the #188 class).
+  if (wrap.style.display !== want) { wrap.style.display = want; fitPanelToContent(); }
 }
 function chosenNoteType(visibility) {
   if (visibility !== 'partner') return null;

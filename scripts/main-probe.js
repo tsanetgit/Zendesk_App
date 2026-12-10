@@ -51,6 +51,7 @@ function instrument(src) {
     ' sendPartnerNote: (typeof sendPartnerNote === "function") ? sendPartnerNote : null,' +
     ' loadNoteTypes: (typeof loadNoteTypes === "function") ? loadNoteTypes : null,' +
     ' chosenNoteType: (typeof chosenNoteType === "function") ? chosenNoteType : null,' +
+    ' syncNoteTypeChoice: (typeof syncNoteTypeChoice === "function") ? syncNoteTypeChoice : null,' +
     ' handleAddNote: (typeof handleAddNote === "function") ? handleAddNote : null,' +
     ' modalCb: function () { return _modalCb; },' +
     ' fitPanelToContent: (typeof fitPanelToContent === "function") ? fitPanelToContent : null,' +
@@ -692,6 +693,24 @@ async function main() {
       check('only a shown list under Partner only yields a type',
             JSON.stringify(shown) === '["escalation",null,null]' && hidden === null,
             JSON.stringify({ shown, hidden }), 'partner -> "escalation", public/internal/hidden -> null');
+
+      // Showing or hiding the list changes the dialog's height, so the panel is
+      // refit; a call that changes nothing does not resize.
+      const pub = r.els['modal-public-wrap'] || (r.els['modal-public-wrap'] = makeElement('modal-public-wrap'));
+      let vis = 'partner';
+      pub.querySelector = () => ({ value: vis });
+      sel.options = [{ value: 'partner' }];
+      wrap.style.display = 'none';
+      r.resizes.length = 0;
+      x.syncNoteTypeChoice();
+      const shownFit = [wrap.style.display, r.resizes.length];
+      vis = 'internal';
+      x.syncNoteTypeChoice();
+      x.syncNoteTypeChoice();
+      const hiddenFit = [wrap.style.display, r.resizes.length];
+      check('the panel is refit when the type list shows or hides',
+            JSON.stringify(shownFit) === '["block",1]' && JSON.stringify(hiddenFit) === '["none",2]',
+            JSON.stringify({ shownFit, hiddenFit }), 'block after 1 resize, none after 2');
 
       NOTE_TYPES = null;
       const r2 = await run(null);
