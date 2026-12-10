@@ -697,11 +697,7 @@ function syncNotesOnce(notes, ourCompany) {
 
   return getTicketId().then(function(ticketId) {
     // Fetch existing comments to check which notes are already synced
-    return client.request({
-      url: '/api/v2/tickets/' + ticketId + '/comments.json?per_page=100',
-      type: 'GET'
-    }).then(function(data) {
-      var comments = data.comments || [];
+    return getTicketComments(ticketId).then(function(comments) {
       var existingBodies = comments.map(function(c) {
         return c.plain_body || '';
       });
@@ -815,6 +811,26 @@ function syncNotesOnce(notes, ourCompany) {
 
     }).catch(function() {}); // silent — best-effort
   }).catch(function() {});
+}
+
+// Every comment on the ticket, oldest first, one cursor page of 100 at a time.
+// The note dedup reads markers from all of them: with only the first 100, a
+// note mirrored later on a long ticket was mirrored again on every sync (#258).
+// 50 pages covers Zendesk's 5,000-comment ticket limit.
+function getTicketComments(ticketId) {
+  var all = [];
+  function page(after, n) {
+    return client.request({
+      url: '/api/v2/tickets/' + ticketId + '/comments.json?page[size]=100' +
+        (after ? '&page[after]=' + encodeURIComponent(after) : ''),
+      type: 'GET'
+    }).then(function(data) {
+      all = all.concat((data && data.comments) || []);
+      var m = data && data.meta;
+      return m && m.has_more && m.after_cursor && n < 50 ? page(m.after_cursor, n + 1) : all;
+    });
+  }
+  return page(null, 1);
 }
 
 // Note type tags (#258), written after a sync's notes. A separate update per

@@ -116,6 +116,7 @@ function run(fail, throwOnResize, patch) {
   const els = Object.create(null);
   const calls = [];
   const puts = [];     // parsed bodies of Zendesk PUTs, in order
+  const seeded = [];   // comments already on the ticket, ahead of any the run writes
   let tagRefusals = 0;
   const resizes = [];
   const needed = [];   // content height at each resize, parallel to `resizes`
@@ -231,8 +232,16 @@ function run(fail, throwOnResize, patch) {
     }
     // The comments the probe has written, as the note mirror's dedup reads them.
     if (url.indexOf('/comments.json') !== -1 && type === 'GET') {
-      return Promise.resolve({ comments: puts.filter((p) => p && p.ticket && p.ticket.comment)
-        .map((p) => ({ plain_body: p.ticket.comment.body, public: !!p.ticket.comment.public })) });
+      // Pages like Zendesk: per_page=N returns the first N only; page[size] with
+      // page[after] is cursor paging (the cursor here is the next offset).
+      const all = seeded.concat(puts.filter((p) => p && p.ticket && p.ticket.comment)
+        .map((p) => ({ plain_body: p.ticket.comment.body, public: !!p.ticket.comment.public })));
+      const q = decodeURIComponent(url);
+      const size = +((q.match(/page\[size\]=(\d+)/) || q.match(/per_page=(\d+)/) || [])[1]) || all.length;
+      const from = +((q.match(/page\[after\]=(\d+)/) || [])[1]) || 0;
+      const more = from + size < all.length;
+      return Promise.resolve({ comments: all.slice(from, from + size),
+        meta: { has_more: more, after_cursor: more ? String(from + size) : null } });
     }
     if (url.indexOf('/api/v2/tickets/') !== -1 && type === 'GET') {
       return Promise.resolve({ ticket: { id: 42, tags: ['billing'], custom_fields: [] } });
@@ -330,7 +339,7 @@ function run(fail, throwOnResize, patch) {
     banner: els['error-banner'] ? els['error-banner'].textContent : '',
     dialogDisplay: els['new-collab-dialog'].style.display,
     submitBtn: els['btn-submit-collab'] || makeElement('btn-submit-collab'),
-    calls, puts, resizes, needed, body, els, exposed,
+    calls, puts, seeded, resizes, needed, body, els, exposed,
     collabPosts: calls.filter((c) => c.indexOf('POST') === 0 && c.indexOf('/collaboration-requests') !== -1).length
   }));
 }
@@ -779,6 +788,16 @@ async function main() {
       await drain(30);
       check('a tag that was written is not written again on the next sync',
             tagPuts(rn).length === 1, JSON.stringify(tagPuts(rn)), 'one tag write');
+
+      // A note already mirrored past the first 100 comments is found, so it is
+      // not mirrored again and its tag is not queued again.
+      const rl = await run(null);
+      for (let i = 0; i < 150; i++) rl.seeded.push({ plain_body: 'filler ' + i, public: false });
+      rl.seeded.push({ plain_body: '[TSANet Note] old\ntsanet-note-id:940', public: false });
+      const wl = await mirror(rl, partnerNote({ id: 940, type: STATUS }));
+      check('a note mirrored past the first 100 comments is not mirrored again',
+            wl.comments.length === 0 && wl.tagWrites.length === 0,
+            JSON.stringify({ comments: wl.comments.length, tagWrites: wl.tagWrites.length }), 'no comment, no tag write');
 
       const r3 = await run('addTag');
       w = await mirror(r3, partnerNote({ id: 906, type: STATUS }));
