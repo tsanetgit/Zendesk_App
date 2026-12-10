@@ -688,7 +688,7 @@ async function main() {
 
   //     Note Type on send (tsanetgit/Zendesk_App#258). A Partner only note carries the
   //     chosen code as { code }; no choice sends no type. The list comes from
-  //     GET /v1/note-types without `public`, and a failed call yields no list (so no
+  //     GET /v1/note-types, `public` included, and a failed call yields no list (so no
   //     type) and is retried on the next dialog.
   {
     const r = await run(null);
@@ -714,9 +714,9 @@ async function main() {
             JSON.stringify(r.tsPosts), 'a POST body without a type key');
 
       const listed = await x.loadNoteTypes();
-      check('the type list comes from GET /v1/note-types, without public',
-            JSON.stringify(listed.map((t) => t.code)) === '["partner","escalation","status"]',
-            JSON.stringify(listed), '["partner","escalation","status"]');
+      check('the type list comes from GET /v1/note-types, public included',
+            JSON.stringify(listed.map((t) => t.code)) === '["partner","public","escalation","status"]',
+            JSON.stringify(listed), '["partner","public","escalation","status"]');
 
       const wrap = r.els['modal-type-wrap'] || (r.els['modal-type-wrap'] = makeElement('modal-type-wrap'));
       const sel = r.els['modal-note-type'] || (r.els['modal-note-type'] = makeElement('modal-note-type'));
@@ -785,7 +785,7 @@ async function main() {
       // first-option fallback. The shared fixture is put back afterward.
       const sharedTypes = NOTE_TYPES;
       NOTE_TYPES = [{ code: 'status', displayName: 'Status' }, { code: 'escalation', displayName: 'Escalation' },
-                    { code: 'partner', displayName: 'Partner' }];
+                    { code: 'public', displayName: 'Public' }, { code: 'partner', displayName: 'Partner' }];
       const r5 = await run(null);
       const el5 = (id) => r5.els[id] || (r5.els[id] = makeElement(id));
       const pw = el5('modal-public-wrap');
@@ -821,6 +821,10 @@ async function main() {
             JSON.stringify(asPicked.types) === '[{"code":"escalation"}]',
             JSON.stringify({ asDefault, asPicked }),
             'hidden under Internal with partner selected; shown after the change; {code:partner}, then {code:escalation}');
+      const asPublic = await send('public');
+      check('a Partner only note can be typed Public',
+            JSON.stringify(asPublic.types) === '[{"code":"public"}]',
+            JSON.stringify(asPublic), '{code:public}');
       NOTE_TYPES = sharedTypes;
     }
   }

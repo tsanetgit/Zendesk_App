@@ -1391,16 +1391,17 @@ function showPrompt2(msg, label1, label2, callback) {
 }
 
 // Note type on send (#258): Partner only notes can carry a type from
-// GET /v1/note-types (the set can grow, so it isn't hard-coded). `public` is
-// left out; public notes go through the comment forwarder. On failure the list
-// stays hidden and no type is sent, as before #258.
+// GET /v1/note-types (the set can grow, so it isn't hard-coded), `public`
+// included. The type travels with the visibility choice and doesn't replace it:
+// a Partner only note typed `public` is still hidden from this ticket's end
+// customer, and a Public note is still typed `public` by the comment forwarder.
+// On failure the list stays hidden and no type is sent, as before #258.
 var _noteTypes = null;
 function loadNoteTypes() {
   if (!_noteTypes) {
     _noteTypes = tsanetGet('/note-types').then(function(list) {
       var types = (Array.isArray(list) ? list : []).filter(function(t) {
-        return t && typeof t.code === 'string' && t.code.trim() &&
-          t.code.trim().toLowerCase() !== 'public';
+        return t && typeof t.code === 'string' && t.code.trim();
       });
       // An empty or malformed list is not kept either: the next dialog asks again.
       if (!types.length) _noteTypes = null;
