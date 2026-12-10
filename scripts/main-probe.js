@@ -110,6 +110,7 @@ function makeElement(id) {
     insertBefore(c) { children.push(c); return c; },
     removeChild() {},
     setAttribute() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+    focus() {}, select() {},
     firstChild: null, nodeType: 1
   };
 }
@@ -782,6 +783,9 @@ async function main() {
           'only ' + ALLOWED.join('/'));
   }
 
+  // Let the dialogs' focus timers (showPrompt, showPrompt2: 30 ms) fire before
+  // exiting, so a stub they call is checked here rather than by exit timing.
+  await new Promise((r) => setTimeout(r, 50));
   const failed = results.filter((r) => !r.pass);
   console.log('\n' + (results.length - failed.length) + '/' + results.length + ' probes passed');
   process.exit(failed.length ? 1 : 0);
