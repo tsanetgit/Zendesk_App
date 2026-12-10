@@ -711,6 +711,17 @@ async function main() {
               !!w.tagWrites[0] && w.tagWrites[0].tags.indexOf('tsanet_note_status') !== -1,
             JSON.stringify(w.all), 'two comment PUTs, the second without author_id, then the tag');
 
+      // Tag writes fire ticket.tags.changed, which reloads the sidebar and
+      // starts another sync, so every note is written before any tag is.
+      r.puts.length = 0;
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 907, type: STATUS }),
+                                    partnerNote({ id: 908 })], 'Us');
+      await drain(20);
+      const order = r.puts.map((p) => (p.ticket.comment ? 'comment' : 'tags'));
+      check('every note is written before the first tag write',
+            JSON.stringify(order) === '["comment","comment","tags"]',
+            JSON.stringify(order), '["comment","comment","tags"]');
+
       const r3 = await run('addTag');
       w = await mirror(r3, partnerNote({ id: 906, type: STATUS }));
       check('a refused tag write leaves the note written',

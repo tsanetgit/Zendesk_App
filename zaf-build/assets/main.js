@@ -737,6 +737,11 @@ function syncNotesToZendesk(notes, ourCompany) {
       if (!unsyncedNotes.length) return;
 
       // Post each unsynced note as an internal comment, sequentially
+      // Type tags (#258) are collected while the notes are written and added
+      // only after the last one: a tag write fires ticket.tags.changed, which
+      // reloads the sidebar and starts another sync, and one starting mid-chain
+      // would mirror the notes not yet written a second time.
+      var pendingTags = [];
       unsyncedNotes.reduce(function(chain, note) {
         return chain.then(function() {
           var d = new Date(note.createdAt);
@@ -799,18 +804,24 @@ function syncNotesToZendesk(notes, ourCompany) {
             if (attachAuthor) { return mirrorPut(false); }
             throw e;
           }).then(function() {
-            // Only after the note is written, and in its own catch: a failed
-            // tag must not read as a failed sync. A separate update, because
-            // additional_tags is a no-op on this endpoint (see addTicketTag).
-            if (!typeTag) return;
-            return addTicketTag(ticketId, typeTag).catch(function(e) {
-              console.warn('[TSANet] Note type tag failed for note', note.id, e && e.message);
-            });
+            // Only once the note is written.
+            if (typeTag && pendingTags.indexOf(typeTag) === -1) pendingTags.push(typeTag);
           }).catch(function(e) {
             console.warn('[TSANet] Note sync failed for note', note.id, e.message);
           });
         });
-      }, Promise.resolve());
+      }, Promise.resolve()).then(function() {
+        // A separate update per tag, because additional_tags is a no-op on this
+        // endpoint (see addTicketTag), each in its own catch so a failed tag
+        // never reads as a failed sync.
+        return pendingTags.reduce(function(chain, tag) {
+          return chain.then(function() {
+            return addTicketTag(ticketId, tag).catch(function(e) {
+              console.warn('[TSANet] Note type tag failed:', tag, e && e.message);
+            });
+          });
+        }, Promise.resolve());
+      });
 
     }).catch(function() {}); // silent — best-effort
   }).catch(function() {});

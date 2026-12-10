@@ -576,6 +576,9 @@ The sidebar adapts to whether the current ticket is linked to a TSANet collabora
 
 - Inbound cases are created **server-side by ZIS push**. The sidebar's 1-minute poll is a **fallback** that defers to push, so no duplicate ticket is created while push is working.
 - Checks for SLA breaches and adds the `tsanet_sla_breached` tag to overdue tickets.
+
+**When an agent opens a ticket linked to a TSANet case:**
+
 - Mirrors TSANet collaboration notes into the ticket thread as **internal comments**, labelled by direction: **You** for notes you sent, the partner company for notes received. A note that is your own forwarded public reply is skipped so it does not echo back as a duplicate.
 
 > **SLA scope.** The countdown and breach alerting apply only to the **initial acknowledgment** deadline. Once a case is Accepted, Rejected, or Info Requested, TSANet stops tracking the SLA and the countdown disappears.
@@ -601,7 +604,7 @@ TSANet notes carry a note type, such as Partner, Public, Escalation or Status. T
 
 - shows the type in the comment header, for example `[TSANet Note ← received · Status]`
 - adds a `tsanet-note-type:<code>` line under the note's `tsanet-note-id:` marker
-- then adds the tag `tsanet_note_<code>` to the ticket, for example `tsanet_note_status`, in a second update, keeping the ticket's other tags
+- then adds the tag `tsanet_note_<code>` to the ticket, for example `tsanet_note_status`, in a separate update after the notes are written, keeping the ticket's other tags. Characters outside `a-z0-9_` in a code become `_` in the tag.
 
 Notes you sent, and notes with no type, add no tag. The sidebar mirrors notes when an agent opens the ticket, so the tag, and any trigger on it, arrives then, not when the partner posts the note. Notes mirrored before the app recorded types are not tagged afterward.
 
