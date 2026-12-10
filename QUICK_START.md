@@ -595,6 +595,21 @@ Action: `Notify user` > `(Assignee)`, subject `TSANet SLA Breached: Action Requi
 
 The tag is added by the ZAF background poller. TSANet also enforces the acknowledgment SLA on its own servers regardless of any Zendesk-side alerting.
 
+### Optional: a trigger on received note types
+
+TSANet notes carry a note type, such as Partner, Public, Escalation or Status. TSANet owns the list, and it can grow. When the sidebar mirrors a received note that has a type, it:
+
+- shows the type in the comment header, for example `[TSANet Note ← received · Status]`
+- adds a `tsanet-note-type:<code>` line under the note's `tsanet-note-id:` marker
+- then adds the tag `tsanet_note_<code>` to the ticket, for example `tsanet_note_status`, in a second update, keeping the ticket's other tags
+
+Notes you sent, and notes with no type, add no tag. The sidebar mirrors notes when an agent opens the ticket, so the tag, and any trigger on it, arrives then, not when the partner posts the note. Notes mirrored before the app recorded types are not tagged afterward.
+
+Example: **Admin Center > Objects and rules > Business rules > Triggers > Add trigger**.
+
+Conditions (meet ALL): `Update type` is `Changed`, and `Current tags` includes `tsanet_note_status`.
+Actions: what the note should cause, plus `Remove tags` `tsanet_note_status`, so the trigger fires once per received Status note rather than on every later update to the ticket.
+
 ---
 
 ## Notes: Internal, Partner-only, and Public

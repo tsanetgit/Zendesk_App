@@ -47,6 +47,7 @@ function instrument(src) {
     '\n__probe.expose({ handleSubmit: handleSubmit,' +
     ' loadCollaborations: (typeof loadCollaborations === "function") ? loadCollaborations : null,' +
     ' doPartnerSearch: (typeof doPartnerSearch === "function") ? doPartnerSearch : null,' +
+    ' syncNotesToZendesk: (typeof syncNotesToZendesk === "function") ? syncNotesToZendesk : null,' +
     ' selectPartner: (typeof selectPartner === "function") ? selectPartner : null,' +
     ' fitPanelToContent: (typeof fitPanelToContent === "function") ? fitPanelToContent : null,' +
     ' PANEL_MIN_H: (typeof PANEL_MIN_H === "number") ? PANEL_MIN_H : null,' +
@@ -114,6 +115,7 @@ function drain(turns) {
 function run(fail, throwOnResize, patch) {
   const els = Object.create(null);
   const calls = [];
+  const puts = [];     // parsed bodies of Zendesk PUTs, in order
   const resizes = [];
   const needed = [];   // content height at each resize, parallel to `resizes`
   let exposed = null;
@@ -201,6 +203,12 @@ function run(fail, throwOnResize, patch) {
     const data = String((o && o.data) || '');
     calls.push(type + ' ' + url + (data.indexOf('custom_fields') !== -1 ? ' [fields]'
                                 : data.indexOf('tags') !== -1 ? ' [tags]' : ''));
+    if (type === 'PUT') { try { puts.push(JSON.parse(data)); } catch (e) { puts.push(null); } }
+    // 'author' refuses a write that sets author_id, as Zendesk does for an agent
+    // without the privilege, so the mirror's retry without it can be observed.
+    if (fail === 'author' && type === 'PUT' && data.indexOf('"author_id"') !== -1) {
+      return Promise.reject({ status: 403, responseText: 'probe: author_id refused' });
+    }
 
     // getJwt reads `accessToken`, not `token`. Getting this wrong makes every probe
     // fail with "TSANet login returned no token" rather than the thing under test.
@@ -311,7 +319,7 @@ function run(fail, throwOnResize, patch) {
     banner: els['error-banner'] ? els['error-banner'].textContent : '',
     dialogDisplay: els['new-collab-dialog'].style.display,
     submitBtn: els['btn-submit-collab'] || makeElement('btn-submit-collab'),
-    calls, resizes, needed, body, els, exposed,
+    calls, puts, resizes, needed, body, els, exposed,
     collabPosts: calls.filter((c) => c.indexOf('POST') === 0 && c.indexOf('/collaboration-requests') !== -1).length
   }));
 }
@@ -629,6 +637,85 @@ async function main() {
             r.resizes.length > 0 && asked >= need,
             JSON.stringify({ asked, need, cap: r.exposed.PANEL_MAX_H }),
             'an ask >= the form height, under the cap of ' + r.exposed.PANEL_MAX_H);
+    }
+  }
+
+  //     Note Type on receive (tsanetgit/Zendesk_App#258). A received note with a type
+  //     is mirrored with the display name in its header and the code on a marker
+  //     line, and then the ticket is tagged tsanet_note_<code> through addTicketTag
+  //     (a separate update: additional_tags is a no-op on the single-ticket
+  //     endpoint). The member's own notes and untyped notes add no tag; the retry
+  //     without author_id still tags; a failed tag write does not lose the note.
+  {
+    const r = await run(null);
+    if (!r.exposed.syncNotesToZendesk) {
+      check('a received typed note tags the ticket',
+            false, '(main.js does not expose syncNotesToZendesk)', 'tsanet_note_status');
+    } else {
+      const mirror = async (rr, note) => {
+        rr.puts.length = 0;
+        rr.exposed.syncNotesToZendesk([note], 'Us');
+        await drain(16);
+        const t = (p) => (p && p.ticket) || {};
+        return { comments: rr.puts.filter((p) => t(p).comment).map(t),
+                 tagWrites: rr.puts.filter((p) => Array.isArray(t(p).tags)).map(t),
+                 all: rr.puts };
+      };
+      const partnerNote = (extra) => Object.assign({ id: 901, summary: 'Probe status',
+        createdAt: '2026-12-09T17:30:00Z', companyName: 'Probe Partner',
+        creatorEmail: 'eng@partner.test' }, extra);
+      const STATUS = { code: 'status', displayName: 'Status' };
+
+      let w = await mirror(r, partnerNote({ type: STATUS }));
+      const c = w.comments[0];
+      check('a received typed note shows its type in the header and its code on a marker line',
+            !!c && c.comment.body.indexOf('← received · Status]') !== -1 &&
+              /tsanet-note-id:901\ntsanet-note-type:status(\n|$)/.test(c.comment.body),
+            JSON.stringify(c && c.comment.body), 'header "· Status", line tsanet-note-type:status');
+      const tw = w.tagWrites[0];
+      check('a received typed note then tags the ticket, keeping its existing tags',
+            w.all.length === 2 && w.all[0] === w.all.filter((p) => p.ticket.comment)[0] &&
+              !!tw && JSON.stringify(tw.tags) === '["billing","tsanet_note_status"]' && tw.safe_update === true,
+            JSON.stringify(w.all), 'comment PUT, then tags ["billing","tsanet_note_status"] under safe_update');
+      check('no write relies on additional_tags',
+            w.all.every((p) => !(p.ticket && 'additional_tags' in p.ticket)),
+            JSON.stringify(w.all), 'no additional_tags key');
+
+      w = await mirror(r, partnerNote({ id: 902, creatorEmail: 'me@example.com', type: STATUS }));
+      check("the member's own typed note adds no tag",
+            w.comments.length === 1 && w.tagWrites.length === 0 &&
+              w.comments[0].comment.body.indexOf('→ sent · Status]') !== -1,
+            JSON.stringify(w.all), 'one comment with header "→ sent · Status", no tag write');
+
+      for (const [label, type] of [['an untyped note', undefined], ['a string type', 'status'],
+                                   ['a blank code', { code: '  ', displayName: 'Blank' }]]) {
+        w = await mirror(r, partnerNote({ id: 903, type }));
+        const u = w.comments[0];
+        check(label + ' adds no tag and no type line',
+              !!u && w.tagWrites.length === 0 && u.comment.body.indexOf('tsanet-note-type') === -1 &&
+                u.comment.body.indexOf('· ') === -1,
+              JSON.stringify(w.all), 'one comment, no tag write, no type in header or marker');
+      }
+
+      w = await mirror(r, partnerNote({ id: 904, type: { code: 'Esc-Alpha', displayName: 'Esc' } }));
+      check('a code outside the tag alphabet becomes a valid tag',
+            !!w.tagWrites[0] && w.tagWrites[0].tags.indexOf('tsanet_note_esc_alpha') !== -1,
+            JSON.stringify(w.tagWrites), 'tags include tsanet_note_esc_alpha');
+
+      const r2 = await run('author');
+      r2.exposed.setState({ settings: Object.assign({}, SETTINGS, { shared_author_user_id: '12345' }) });
+      w = await mirror(r2, partnerNote({ id: 905, type: STATUS }));
+      check('the retry without author_id still tags the ticket',
+            w.comments.length === 2 && w.comments[0].comment.author_id === 12345 &&
+              w.comments[1].comment.author_id === undefined &&
+              !!w.tagWrites[0] && w.tagWrites[0].tags.indexOf('tsanet_note_status') !== -1,
+            JSON.stringify(w.all), 'two comment PUTs, the second without author_id, then the tag');
+
+      const r3 = await run('addTag');
+      w = await mirror(r3, partnerNote({ id: 906, type: STATUS }));
+      check('a refused tag write leaves the note written',
+            w.comments.length === 1 && w.tagWrites.length === 2,
+            JSON.stringify(w.all), 'one comment PUT, then the tag tried twice (409 retry once)');
     }
   }
 

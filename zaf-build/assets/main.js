@@ -615,6 +615,17 @@ function noteOrigin(note, ourCompany) {
   return { origin: 'unknown', confident: false };
 }
 
+// A note's type as {code, name, tag}, or null when the note has none. `type`
+// is a NoteTypeSelectionDTO {code, displayName}; anything else, or a blank
+// code, reads as untyped. The tag keeps Zendesk's tag characters only.
+function noteTypeOf(note) {
+  var t = note && note.type;
+  var code = t && typeof t === 'object' && typeof t.code === 'string' ? t.code.trim().toLowerCase() : '';
+  if (!code) return null;
+  var name = typeof t.displayName === 'string' && t.displayName.trim() ? t.displayName.trim() : code;
+  return { code: code, name: name, tag: 'tsanet_note_' + code.replace(/[^a-z0-9_]/g, '_') };
+}
+
 function noteAuthorLabel(note, ourCompany) {
   var o = noteOrigin(note, ourCompany);
   if (o.origin === 'system') return { icon: '\u2699 ', who: 'TSANet' };
@@ -744,12 +755,21 @@ function syncNotesToZendesk(notes, ourCompany) {
           if (!mine && note.creatorEmail) {
             who += ' (' + note.creatorEmail + ')';
           }
-          var body = '[TSANet Note ' + (mine ? '→ sent' : '← received') + '] ' + who + ' — ' + dateStr
+          // Note Type (#258). The spec: match on `code`, never the display name,
+          // and the code set can grow without an API release. The header shows
+          // the display name for agents; the marker line carries the code. Once
+          // a received typed note is written, the ticket gets the tag
+          // tsanet_note_<code> for members' triggers. Untyped notes get neither.
+          var nt = noteTypeOf(note);
+          var body = '[TSANet Note ' + (mine ? '→ sent' : '← received') +
+            (nt ? ' · ' + nt.name : '') + '] ' + who + ' — ' + dateStr
             + '\n\n' + summary;
           if (description && description !== summary) {
             body += '\n\n' + description;
           }
           body += '\n\ntsanet-note-id:' + note.id;
+          if (nt) { body += '\ntsanet-note-type:' + nt.code; }
+          var typeTag = nt && !mine ? nt.tag : '';
 
           // #178 Half A: attribute non-self content to the shared partner user
           // when one is configured. 'mine' at ANY confidence keeps the acting
@@ -778,6 +798,14 @@ function syncNotesToZendesk(notes, ourCompany) {
           return mirrorPut(attachAuthor).catch(function(e) {
             if (attachAuthor) { return mirrorPut(false); }
             throw e;
+          }).then(function() {
+            // Only after the note is written, and in its own catch: a failed
+            // tag must not read as a failed sync. A separate update, because
+            // additional_tags is a no-op on this endpoint (see addTicketTag).
+            if (!typeTag) return;
+            return addTicketTag(ticketId, typeTag).catch(function(e) {
+              console.warn('[TSANet] Note type tag failed for note', note.id, e && e.message);
+            });
           }).catch(function(e) {
             console.warn('[TSANet] Note sync failed for note', note.id, e.message);
           });
