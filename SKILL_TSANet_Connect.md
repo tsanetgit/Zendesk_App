@@ -465,14 +465,30 @@ ZAFClient.init(function(client) {
 Agents should be able to see partner notes in the Zendesk ticket thread without opening the ZAF sidebar. Implement note mirroring using `tsanet-note-id:{id}` markers for deduplication:
 
 ```javascript
+// Every comment, oldest first. Read all pages: a ticket can hold 5,000
+// comments, and a marker past the first page would be missed, so the note
+// would be mirrored again on every sync.
+function getTicketComments(ticketId) {
+  var all = [];
+  function page(after, n) {
+    return client.request({
+      url: '/api/v2/tickets/' + ticketId + '/comments.json?page[size]=100' +
+        (after ? '&page[after]=' + encodeURIComponent(after) : ''),
+      type: 'GET'
+    }).then(function(data) {
+      all = all.concat((data && data.comments) || []);
+      var m = data && data.meta;
+      return m && m.has_more && m.after_cursor && n < 50 ? page(m.after_cursor, n + 1) : all;
+    });
+  }
+  return page(null, 1);
+}
+
 function syncNotesToZendesk(notes, ticketId) {
   if (!notes || !notes.length) return;
   // Fetch existing comments to check what's already been synced
-  client.request({
-    url: '/api/v2/tickets/' + ticketId + '/comments.json?per_page=100',
-    type: 'GET'
-  }).then(function(data) {
-    var existingBodies = (data.comments || []).map(function(c) {
+  getTicketComments(ticketId).then(function(comments) {
+    var existingBodies = comments.map(function(c) {
       return c.plain_body || '';
     });
     // Filter to only notes not yet synced
