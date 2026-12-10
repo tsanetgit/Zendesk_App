@@ -782,7 +782,8 @@ async function main() {
       // Partner and stays hidden under Internal; choosing Partner only (the radio
       // change event) shows it; OK sends the selected type.
       // partner is not first, so a missing default can't pass as the select's
-      // first-option fallback.
+      // first-option fallback. The shared fixture is put back afterward.
+      const sharedTypes = NOTE_TYPES;
       NOTE_TYPES = [{ code: 'status', displayName: 'Status' }, { code: 'escalation', displayName: 'Escalation' },
                     { code: 'partner', displayName: 'Partner' }];
       const r5 = await run(null);
@@ -820,8 +821,7 @@ async function main() {
             JSON.stringify(asPicked.types) === '[{"code":"escalation"}]',
             JSON.stringify({ asDefault, asPicked }),
             'hidden under Internal with partner selected; shown after the change; {code:partner}, then {code:escalation}');
-      NOTE_TYPES = [{ code: 'partner', displayName: 'Partner' }, { code: 'public', displayName: 'Public' },
-                    { code: 'escalation', displayName: 'Escalation' }, { code: 'status', displayName: 'Status' }];
+      NOTE_TYPES = sharedTypes;
     }
   }
 
