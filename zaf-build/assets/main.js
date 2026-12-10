@@ -1024,11 +1024,15 @@ document.getElementById('modal-ok').addEventListener('click', function() {
     var sel = pubWrap.querySelector('input[name="modal-visibility"]:checked');
     visibility = sel ? sel.value : 'internal';
   }
+  var typeCode = chosenNoteType(visibility);
   var cb = _modalCb;
   _modalCb = null;
   document.getElementById('tsanet-modal').style.display = 'none';
-  if (cb) cb(value, value2, visibility);
+  if (cb) cb(value, value2, visibility, typeCode);
 });
+
+// The Type list shows only while Partner only is selected (#258).
+document.getElementById('modal-public-wrap').addEventListener('change', syncNoteTypeChoice);
 
 document.getElementById('modal-cancel').addEventListener('click', function() {
   _modalCb = null;
@@ -1380,9 +1384,64 @@ function showPrompt2(msg, label1, label2, callback) {
     pubWrap.style.display = 'block';
     var def = pubWrap.querySelector('input[name="modal-visibility"][value="internal"]');
     if (def) def.checked = true;
+    fillNoteTypeChoice();
   }
   document.getElementById('tsanet-modal').style.display = 'block';
   setTimeout(function() { inp.focus(); }, 30);
+}
+
+// Note type on send (#258): Partner only notes can carry a type from
+// GET /v1/note-types (the set can grow, so it isn't hard-coded). `public` is
+// left out; public notes go through the comment forwarder. On failure the list
+// stays hidden and no type is sent, as before #258.
+var _noteTypes = null;
+function loadNoteTypes() {
+  if (!_noteTypes) {
+    _noteTypes = tsanetGet('/note-types').then(function(list) {
+      var types = (Array.isArray(list) ? list : []).filter(function(t) {
+        return t && typeof t.code === 'string' && t.code.trim() &&
+          t.code.trim().toLowerCase() !== 'public';
+      });
+      // An empty or malformed list is not kept either: the next dialog asks again.
+      if (!types.length) _noteTypes = null;
+      return types;
+    }).catch(function() { _noteTypes = null; return []; });
+  }
+  return _noteTypes;
+}
+function fillNoteTypeChoice() {
+  var sel = document.getElementById('modal-note-type');
+  if (!sel) return;
+  sel.innerHTML = '';
+  syncNoteTypeChoice();
+  loadNoteTypes().then(function(types) {
+    sel.innerHTML = '';
+    types.forEach(function(t) {
+      var o = document.createElement('option');
+      o.value = t.code.trim();
+      o.textContent = (typeof t.displayName === 'string' && t.displayName.trim()) || t.code.trim();
+      if (o.value.toLowerCase() === 'partner') o.selected = true;
+      sel.appendChild(o);
+    });
+    syncNoteTypeChoice();
+  });
+}
+function syncNoteTypeChoice() {
+  var wrap = document.getElementById('modal-type-wrap');
+  var sel = document.getElementById('modal-note-type');
+  var pubWrap = document.getElementById('modal-public-wrap');
+  var checked = pubWrap && pubWrap.querySelector('input[name="modal-visibility"]:checked');
+  if (!wrap) return;
+  var want = checked && checked.value === 'partner' && sel && sel.options && sel.options.length ? 'block' : 'none';
+  // The list changes the dialog's height, also when it appears after the
+  // note-types request resolves, so the panel is refit (the #188 class).
+  if (wrap.style.display !== want) { wrap.style.display = want; fitPanelToContent(); }
+}
+function chosenNoteType(visibility) {
+  if (visibility !== 'partner') return null;
+  var wrap = document.getElementById('modal-type-wrap');
+  var sel = document.getElementById('modal-note-type');
+  return wrap && wrap.style.display !== 'none' && sel && sel.value ? sel.value : null;
 }
 
 function showConfirm(msg, callback) {
@@ -1458,7 +1517,7 @@ function handleClose(token) {
 }
 function handleAddNote(token) {
   if (!agentMayAct()) { showError('Your Zendesk role is not authorized for TSANet actions.'); return; }
-  showPrompt2('Add a note:', 'Subject', 'Details', function(subject, details, visibility) {
+  showPrompt2('Add a note:', 'Subject', 'Details', function(subject, details, visibility, typeCode) {
     if (!subject) return;
     if (visibility === 'public') {
       // Public: post a public Zendesk reply only. The #35 trigger forwards it to
@@ -1473,7 +1532,7 @@ function handleAddNote(token) {
       // Partner-only (#56): send to the TSANet partner via the API but do NOT post a
       // public Zendesk reply, so the end customer never sees it. The note mirrors back
       // as an internal comment on the next sync (partner sees it; customer does not).
-      sendPartnerNote(token, subject, details)
+      sendPartnerNote(token, subject, details, typeCode)
         .then(function() { showSuccess('Note sent to partner (hidden from customer).'); loadCollaborations(); })
         .catch(function(e) { showError('Note failed: ' + e.message); });
     } else {
@@ -1490,11 +1549,13 @@ function handleAddNote(token) {
 // note mirrors back internally on the next sync (not suppressed — it matches no
 // public comment). summary = subject, description = details (the #63 convention).
 // priority is omitted: the existing /notes paths (field-action Add Note and the #34
-// public-comment forwarder) post summary-only successfully, so runtime does not
-// require it despite the spec marking it required.
-function sendPartnerNote(token, subject, details) {
+// public-comment forwarder) post without priority successfully, so runtime does not
+// require it despite the spec marking it required. typeCode (#258) is a code
+// from GET /v1/note-types, sent as { code }; none means no type is sent.
+function sendPartnerNote(token, subject, details, typeCode) {
   var body = { summary: subject };
   if (details) body.description = details;
+  if (typeCode) body.type = { code: typeCode };
   return tsanetPost('/collaboration-requests/' + token + '/notes', body);
 }
 

@@ -49,6 +49,12 @@ function instrument(src) {
     ' doPartnerSearch: (typeof doPartnerSearch === "function") ? doPartnerSearch : null,' +
     ' syncNotesToZendesk: (typeof syncNotesToZendesk === "function") ? syncNotesToZendesk : null,' +
     ' selectPartner: (typeof selectPartner === "function") ? selectPartner : null,' +
+    ' sendPartnerNote: (typeof sendPartnerNote === "function") ? sendPartnerNote : null,' +
+    ' loadNoteTypes: (typeof loadNoteTypes === "function") ? loadNoteTypes : null,' +
+    ' chosenNoteType: (typeof chosenNoteType === "function") ? chosenNoteType : null,' +
+    ' syncNoteTypeChoice: (typeof syncNoteTypeChoice === "function") ? syncNoteTypeChoice : null,' +
+    ' handleAddNote: (typeof handleAddNote === "function") ? handleAddNote : null,' +
+    ' modalCb: function () { return _modalCb; },' +
     ' fitPanelToContent: (typeof fitPanelToContent === "function") ? fitPanelToContent : null,' +
     ' PANEL_MIN_H: (typeof PANEL_MIN_H === "number") ? PANEL_MIN_H : null,' +
     ' PANEL_MAX_H: (typeof PANEL_MAX_H === "number") ? PANEL_MAX_H : null,' +
@@ -78,6 +84,11 @@ const SETTINGS = {
 // control returned the same "not found".
 const TOKEN = 'deadbeefdeadbeef';
 
+// GET /v1/note-types as the probe serves it: an array, or null for a 500.
+// The default is the list Beta returned on 2026-12-09.
+let NOTE_TYPES = [{ code: 'partner', displayName: 'Partner' }, { code: 'public', displayName: 'Public' },
+                  { code: 'escalation', displayName: 'Escalation' }, { code: 'status', displayName: 'Status' }];
+
 function makeElement(id) {
   // appendChild RECORDS its children. It used to be a no-op, and that is not a detail:
   // doPartnerSearch builds result rows with createElement + appendChild rather than by
@@ -87,6 +98,7 @@ function makeElement(id) {
   // children in a browser, and the model has to agree or the two paths disagree about
   // what is on screen.
   const children = [];
+  const listeners = Object.create(null);
   let html = '';
   return {
     id,
@@ -96,11 +108,15 @@ function makeElement(id) {
     get innerHTML() { return html; },
     set innerHTML(v) { html = String(v == null ? '' : v); children.length = 0; },
     classList: { add() {}, remove() {}, contains() { return false; } },
-    addEventListener() {}, removeEventListener() {},
+    // Listeners are recorded so a probe can fire the app's own handlers.
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener() {},
+    fire(type) { (listeners[type] || []).forEach((fn) => fn({ type, target: this })); },
     appendChild(c) { children.push(c); return c; },
     insertBefore(c) { children.push(c); return c; },
     removeChild() {},
     setAttribute() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+    focus() {}, select() {},
     firstChild: null, nodeType: 1
   };
 }
@@ -116,6 +132,7 @@ function drain(turns) {
 function run(fail, throwOnResize, patch) {
   const els = Object.create(null);
   const calls = [];
+  const tsPosts = [];  // parsed bodies of TSANet POSTs, in order
   const puts = [];     // parsed bodies of Zendesk PUTs, in order
   const seeded = [];   // comments already on the ticket, ahead of any the run writes
   let tagRefusals = 0;
@@ -282,6 +299,14 @@ function run(fail, throwOnResize, patch) {
   // TSANet-side calls go through global fetch, not the ZAF client.
   const fetchStub = (url, opts) => {
     calls.push(((opts && opts.method) || 'GET') + ' ' + url);
+    if (opts && opts.method === 'POST' && String(url).indexOf('/login') === -1) {
+      try { tsPosts.push(JSON.parse(opts.body)); } catch (e) { tsPosts.push(null); }
+    }
+    if (String(url).indexOf('/note-types') !== -1) {
+      return Promise.resolve(NOTE_TYPES
+        ? { ok: true, status: 200, json: () => Promise.resolve(NOTE_TYPES) }
+        : { ok: false, status: 500, json: () => Promise.resolve({ detail: 'probe: note-types down' }) });
+    }
     if (String(url).indexOf('/collaboration-requests') !== -1 && opts && opts.method === 'POST') {
       if (fail === 'post') {
         return Promise.resolve({
@@ -340,7 +365,7 @@ function run(fail, throwOnResize, patch) {
     banner: els['error-banner'] ? els['error-banner'].textContent : '',
     dialogDisplay: els['new-collab-dialog'].style.display,
     submitBtn: els['btn-submit-collab'] || makeElement('btn-submit-collab'),
-    calls, puts, seeded, resizes, needed, body, els, exposed,
+    calls, tsPosts, puts, seeded, resizes, needed, body, els, exposed,
     collabPosts: calls.filter((c) => c.indexOf('POST') === 0 && c.indexOf('/collaboration-requests') !== -1).length
   }));
 }
@@ -661,6 +686,139 @@ async function main() {
     }
   }
 
+  //     Note Type on send (tsanetgit/Zendesk_App#258). A Partner only note carries the
+  //     chosen code as { code }; no choice sends no type. The list comes from
+  //     GET /v1/note-types without `public`, and a failed call yields no list (so no
+  //     type) and is retried on the next dialog.
+  {
+    const r = await run(null);
+    const x = r.exposed;
+    if (!x.sendPartnerNote || !x.loadNoteTypes || !x.chosenNoteType || !x.handleAddNote) {
+      check('a Partner only note sends its chosen type',
+            false, '(main.js does not expose the note-type helpers)', 'type: { code }');
+    } else {
+      r.tsPosts.length = 0;
+      x.handleAddNote('probe-token');
+      const cb = x.modalCb();
+      if (cb) cb('Probe subject', 'Probe details', 'partner', 'status');
+      await drain(10);
+      const sent = r.tsPosts.filter((b) => b && b.summary === 'Probe subject');
+      check('a Partner only note sends its chosen type',
+            sent.length === 1 && JSON.stringify(sent[0].type) === '{"code":"status"}',
+            JSON.stringify(sent), 'one POST /notes with type {"code":"status"}');
+
+      r.tsPosts.length = 0;
+      await x.sendPartnerNote('probe-token', 'Untyped', '', null);
+      check('a note with no chosen type sends no type',
+            r.tsPosts.length === 1 && !('type' in r.tsPosts[0]),
+            JSON.stringify(r.tsPosts), 'a POST body without a type key');
+
+      const listed = await x.loadNoteTypes();
+      check('the type list comes from GET /v1/note-types, without public',
+            JSON.stringify(listed.map((t) => t.code)) === '["partner","escalation","status"]',
+            JSON.stringify(listed), '["partner","escalation","status"]');
+
+      const wrap = r.els['modal-type-wrap'] || (r.els['modal-type-wrap'] = makeElement('modal-type-wrap'));
+      const sel = r.els['modal-note-type'] || (r.els['modal-note-type'] = makeElement('modal-note-type'));
+      wrap.style.display = 'block'; sel.value = 'escalation';
+      const shown = [x.chosenNoteType('partner'), x.chosenNoteType('public'), x.chosenNoteType('internal')];
+      wrap.style.display = 'none';
+      const hidden = x.chosenNoteType('partner');
+      check('only a shown list under Partner only yields a type',
+            JSON.stringify(shown) === '["escalation",null,null]' && hidden === null,
+            JSON.stringify({ shown, hidden }), 'partner -> "escalation", public/internal/hidden -> null');
+
+      // Showing or hiding the list changes the dialog's height, so the panel is
+      // refit; a call that changes nothing does not resize.
+      const pub = r.els['modal-public-wrap'] || (r.els['modal-public-wrap'] = makeElement('modal-public-wrap'));
+      let vis = 'partner';
+      pub.querySelector = () => ({ value: vis });
+      sel.options = [{ value: 'partner' }];
+      wrap.style.display = 'none';
+      r.resizes.length = 0;
+      x.syncNoteTypeChoice();
+      const shownFit = [wrap.style.display, r.resizes.length];
+      vis = 'internal';
+      x.syncNoteTypeChoice();
+      x.syncNoteTypeChoice();
+      const hiddenFit = [wrap.style.display, r.resizes.length];
+      check('the panel is refit when the type list shows or hides',
+            JSON.stringify(shownFit) === '["block",1]' && JSON.stringify(hiddenFit) === '["none",2]',
+            JSON.stringify({ shownFit, hiddenFit }), 'block after 1 resize, none after 2');
+
+      NOTE_TYPES = null;
+      const r2 = await run(null);
+      const failed = await r2.exposed.loadNoteTypes();
+      NOTE_TYPES = [{ code: 'status', displayName: 'Status' }];
+      const retried = await r2.exposed.loadNoteTypes();
+      NOTE_TYPES = [{ code: 'partner', displayName: 'Partner' }, { code: 'public', displayName: 'Public' },
+                    { code: 'escalation', displayName: 'Escalation' }, { code: 'status', displayName: 'Status' }];
+      check('a failed type list is empty and is fetched again next time',
+            JSON.stringify(failed) === '[]' && JSON.stringify(retried.map((t) => t.code)) === '["status"]',
+            JSON.stringify({ failed, retried }), 'first [] then ["status"]');
+
+      // An entry without a usable code is dropped, and a list that ends up empty
+      // (or is not an array) is not kept: the next dialog fetches again.
+      const r3 = await run(null);
+      NOTE_TYPES = [{ code: '' }, { displayName: 'No code' }, { code: 42 }, null, { code: ' status ' }];
+      const cleaned = await r3.exposed.loadNoteTypes();
+      check('a type with a missing or blank code is dropped',
+            JSON.stringify(cleaned.map((t) => t.code.trim())) === '["status"]',
+            JSON.stringify(cleaned), '["status"]');
+      const r4 = await run(null);
+      NOTE_TYPES = [];
+      const none = await r4.exposed.loadNoteTypes();
+      NOTE_TYPES = { types: [] };
+      const notArray = await r4.exposed.loadNoteTypes();
+      NOTE_TYPES = [{ code: 'status', displayName: 'Status' }];
+      const after = await r4.exposed.loadNoteTypes();
+      check('an empty or non-array type list is fetched again next time',
+            JSON.stringify([none, notArray]) === '[[],[]]' && JSON.stringify(after.map((t) => t.code)) === '["status"]',
+            JSON.stringify({ none, notArray, after }), '[] and [] then ["status"]');
+      NOTE_TYPES = [{ code: 'partner', displayName: 'Partner' }, { code: 'public', displayName: 'Public' },
+                    { code: 'escalation', displayName: 'Escalation' }, { code: 'status', displayName: 'Status' }];
+
+      // The dialog end to end, through its own handlers: the list defaults to
+      // Partner and stays hidden under Internal; choosing Partner only (the radio
+      // change event) shows it; OK sends the selected type.
+      const r5 = await run(null);
+      const el5 = (id) => r5.els[id] || (r5.els[id] = makeElement(id));
+      const pw = el5('modal-public-wrap');
+      const radios = ['internal', 'partner', 'public'].map((v) => ({ value: v, checked: false }));
+      pw.querySelector = (q) => q.indexOf(':checked') !== -1 ? (radios.find((rd) => rd.checked) || null)
+        : (radios.find((rd) => q.indexOf('"' + rd.value + '"') !== -1) || null);
+      const ts = el5('modal-note-type');
+      Object.defineProperty(ts, 'options', { get: () => ts.children });
+      Object.defineProperty(ts, 'value', {
+        get: () => ((ts.children.find((o) => o.selected) || ts.children[0] || {}).value) || '',
+        set: (v) => ts.children.forEach((o) => { o.selected = o.value === v; })
+      });
+      const tw = el5('modal-type-wrap');
+      const send = async (pick) => {
+        r5.tsPosts.length = 0;
+        r5.exposed.handleAddNote('probe-token');
+        await drain(10);
+        const before = { wrap: tw.style.display, value: ts.value };
+        radios.forEach((rd) => { rd.checked = rd.value === 'partner'; });
+        pw.fire('change');
+        const shownAs = tw.style.display;
+        if (pick) ts.value = pick;
+        el5('modal-input').value = 'Dialog ' + (pick || 'default');
+        el5('modal-ok').fire('click');
+        await drain(10);
+        const sent = r5.tsPosts.filter((b) => b && b.summary === 'Dialog ' + (pick || 'default'));
+        return { before, shownAs, types: sent.map((b) => b.type) };
+      };
+      const asDefault = await send(null);
+      const asPicked = await send('escalation');
+      check('the dialog defaults to Partner, and OK sends the type shown',
+            JSON.stringify(asDefault) === JSON.stringify({ before: { wrap: 'none', value: 'partner' }, shownAs: 'block', types: [{ code: 'partner' }] }) &&
+            JSON.stringify(asPicked.types) === '[{"code":"escalation"}]',
+            JSON.stringify({ asDefault, asPicked }),
+            'hidden under Internal with partner selected; shown after the change; {code:partner}, then {code:escalation}');
+    }
+  }
+
   //     Note Type on receive (tsanetgit/Zendesk_App#258). A received note with a type
   //     is mirrored with the display name in its header and the code on a marker
   //     line, and then the ticket is tagged tsanet_note_<code> through addTicketTag
@@ -901,6 +1059,9 @@ async function main() {
           'only ' + ALLOWED.join('/'));
   }
 
+  // Let the dialogs' focus timers (showPrompt, showPrompt2: 30 ms) fire before
+  // exiting, so a stub they call is checked here rather than by exit timing.
+  await new Promise((r) => setTimeout(r, 50));
   const failed = results.filter((r) => !r.pass);
   console.log('\n' + (results.length - failed.length) + '/' + results.length + ' probes passed');
   process.exit(failed.length ? 1 : 0);
