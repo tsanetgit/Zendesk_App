@@ -532,6 +532,13 @@ function renderCard(collab) {
     })
     .join('');
 
+  // Document ID (#258): CollaborationRequestStatusDTO's contactDocumentId and
+  // contactDocumentName, the contact document used to create the case. Shown
+  // as "Name (ID)", or whichever half is present; no row when neither is.
+  var docId = collab.contactDocumentId != null ? String(collab.contactDocumentId) : '';
+  var docName = typeof collab.contactDocumentName === 'string' ? collab.contactDocumentName.trim() : '';
+  var docLabel = docName && docId ? docName + ' (' + docId + ')' : (docName || docId);
+
   var card = document.createElement('div');
   card.className = 'collab-card';
   card.innerHTML =
@@ -544,6 +551,7 @@ function renderCard(collab) {
       '<div class="card-row"><span class="card-label">Priority</span><span class="card-value">' + esc(collab.priority || '—') + '</span></div>' +
       (showSla ? '<div class="card-row"><span class="card-label">SLA</span><span class="card-value ' + sla.css + '">' + esc(sla.label) + '</span></div>' : '') +
       (collab.summary   ? '<div class="card-row"><span class="card-label">Summary</span><span class="card-value" style="max-width:60%;white-space:normal;text-align:right;">' + esc(collab.summary) + '</span></div>' : '') +
+      (docLabel ? '<div class="card-row"><span class="card-label">Document</span><span class="card-value" style="max-width:60%;white-space:normal;text-align:right;">' + esc(docLabel) + '</span></div>' : '') +
       cfRows +
     '</div>' +
     '<div class="card-actions"></div>';
