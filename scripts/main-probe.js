@@ -781,6 +781,10 @@ async function main() {
       // The dialog end to end, through its own handlers: the list defaults to
       // Partner and stays hidden under Internal; choosing Partner only (the radio
       // change event) shows it; OK sends the selected type.
+      // partner is not first, so a missing default can't pass as the select's
+      // first-option fallback.
+      NOTE_TYPES = [{ code: 'status', displayName: 'Status' }, { code: 'escalation', displayName: 'Escalation' },
+                    { code: 'partner', displayName: 'Partner' }];
       const r5 = await run(null);
       const el5 = (id) => r5.els[id] || (r5.els[id] = makeElement(id));
       const pw = el5('modal-public-wrap');
@@ -816,6 +820,8 @@ async function main() {
             JSON.stringify(asPicked.types) === '[{"code":"escalation"}]',
             JSON.stringify({ asDefault, asPicked }),
             'hidden under Internal with partner selected; shown after the change; {code:partner}, then {code:escalation}');
+      NOTE_TYPES = [{ code: 'partner', displayName: 'Partner' }, { code: 'public', displayName: 'Public' },
+                    { code: 'escalation', displayName: 'Escalation' }, { code: 'status', displayName: 'Status' }];
     }
   }
 
