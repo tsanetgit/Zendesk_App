@@ -47,6 +47,7 @@ function instrument(src) {
     '\n__probe.expose({ handleSubmit: handleSubmit,' +
     ' loadCollaborations: (typeof loadCollaborations === "function") ? loadCollaborations : null,' +
     ' doPartnerSearch: (typeof doPartnerSearch === "function") ? doPartnerSearch : null,' +
+    ' syncNotesToZendesk: (typeof syncNotesToZendesk === "function") ? syncNotesToZendesk : null,' +
     ' selectPartner: (typeof selectPartner === "function") ? selectPartner : null,' +
     ' sendPartnerNote: (typeof sendPartnerNote === "function") ? sendPartnerNote : null,' +
     ' loadNoteTypes: (typeof loadNoteTypes === "function") ? loadNoteTypes : null,' +
@@ -58,6 +59,7 @@ function instrument(src) {
     ' PANEL_MIN_H: (typeof PANEL_MIN_H === "number") ? PANEL_MIN_H : null,' +
     ' PANEL_MAX_H: (typeof PANEL_MAX_H === "number") ? PANEL_MAX_H : null,' +
     ' loadNotes: (typeof loadNotes === "function") ? loadNotes : null,' +
+    ' renderCard: (typeof renderCard === "function") ? renderCard : null,' +
     ' setState: function (o) {' +
     ' if (o.settings !== undefined) settings = o.settings;' +
     ' if (o.currentForm !== undefined) currentForm = o.currentForm;' +
@@ -127,6 +129,9 @@ function run(fail, throwOnResize, patch) {
   const els = Object.create(null);
   const calls = [];
   const tsPosts = [];  // parsed bodies of TSANet POSTs, in order
+  const puts = [];     // parsed bodies of Zendesk PUTs, in order
+  const seeded = [];   // comments already on the ticket, ahead of any the run writes
+  let tagRefusals = 0;
   const resizes = [];
   const needed = [];   // content height at each resize, parallel to `resizes`
   let exposed = null;
@@ -214,6 +219,12 @@ function run(fail, throwOnResize, patch) {
     const data = String((o && o.data) || '');
     calls.push(type + ' ' + url + (data.indexOf('custom_fields') !== -1 ? ' [fields]'
                                 : data.indexOf('tags') !== -1 ? ' [tags]' : ''));
+    if (type === 'PUT') { try { puts.push(JSON.parse(data)); } catch (e) { puts.push(null); } }
+    // 'author' refuses a write that sets author_id, as Zendesk does for an agent
+    // without the privilege, so the mirror's retry without it can be observed.
+    if (fail === 'author' && type === 'PUT' && data.indexOf('"author_id"') !== -1) {
+      return Promise.reject({ status: 403, responseText: 'probe: author_id refused' });
+    }
 
     // getJwt reads `accessToken`, not `token`. Getting this wrong makes every probe
     // fail with "TSANet login returned no token" rather than the thing under test.
@@ -224,9 +235,27 @@ function run(fail, throwOnResize, patch) {
         : Promise.resolve({ ticket: {} });
     }
     if (type === 'PUT' && data.indexOf('tags') !== -1) {
+      // 'addTagTwice' refuses the first two note type tag writes: addTicketTag's
+      // write and its one 409 retry, so the tag fails once and the next succeeds.
+      if (fail === 'addTagTwice' && data.indexOf('tsanet_note_') !== -1 && ++tagRefusals <= 2) {
+        return Promise.reject({ status: 409, responseText: 'probe: safe_update conflict' });
+      }
       return fail === 'addTag'
         ? Promise.reject({ status: 409, responseText: 'probe: safe_update conflict' })
         : Promise.resolve({ ticket: {} });
+    }
+    // The comments the probe has written, as the note mirror's dedup reads them.
+    if (url.indexOf('/comments.json') !== -1 && type === 'GET') {
+      // Pages like Zendesk: per_page=N returns the first N only; page[size] with
+      // page[after] is cursor paging (the cursor here is the next offset).
+      const all = seeded.concat(puts.filter((p) => p && p.ticket && p.ticket.comment)
+        .map((p) => ({ plain_body: p.ticket.comment.body, public: !!p.ticket.comment.public })));
+      const q = decodeURIComponent(url);
+      const size = +((q.match(/page\[size\]=(\d+)/) || q.match(/per_page=(\d+)/) || [])[1]) || all.length;
+      const from = +((q.match(/page\[after\]=(\d+)/) || [])[1]) || 0;
+      const more = from + size < all.length;
+      return Promise.resolve({ comments: all.slice(from, from + size),
+        meta: { has_more: more, after_cursor: more ? String(from + size) : null } });
     }
     if (url.indexOf('/api/v2/tickets/') !== -1 && type === 'GET') {
       return Promise.resolve({ ticket: { id: 42, tags: ['billing'], custom_fields: [] } });
@@ -332,7 +361,7 @@ function run(fail, throwOnResize, patch) {
     banner: els['error-banner'] ? els['error-banner'].textContent : '',
     dialogDisplay: els['new-collab-dialog'].style.display,
     submitBtn: els['btn-submit-collab'] || makeElement('btn-submit-collab'),
-    calls, tsPosts, resizes, needed, body, els, exposed,
+    calls, tsPosts, puts, seeded, resizes, needed, body, els, exposed,
     collabPosts: calls.filter((c) => c.indexOf('POST') === 0 && c.indexOf('/collaboration-requests') !== -1).length
   }));
 }
@@ -726,6 +755,153 @@ async function main() {
     }
   }
 
+  //     Note Type on receive (tsanetgit/Zendesk_App#258). A received note with a type
+  //     is mirrored with the display name in its header and the code on a marker
+  //     line, and then the ticket is tagged tsanet_note_<code> through addTicketTag
+  //     (a separate update: additional_tags is a no-op on the single-ticket
+  //     endpoint). The member's own notes and untyped notes add no tag; the retry
+  //     without author_id still tags; a failed tag write does not lose the note.
+  {
+    const r = await run(null);
+    if (!r.exposed.syncNotesToZendesk) {
+      check('a received typed note tags the ticket',
+            false, '(main.js does not expose syncNotesToZendesk)', 'tsanet_note_status');
+    } else {
+      const mirror = async (rr, note) => {
+        rr.puts.length = 0;
+        rr.exposed.syncNotesToZendesk([note], 'Us');
+        await drain(16);
+        const t = (p) => (p && p.ticket) || {};
+        return { comments: rr.puts.filter((p) => t(p).comment).map(t),
+                 tagWrites: rr.puts.filter((p) => Array.isArray(t(p).tags)).map(t),
+                 all: rr.puts };
+      };
+      const partnerNote = (extra) => Object.assign({ id: 901, summary: 'Probe status',
+        createdAt: '2026-12-09T17:30:00Z', companyName: 'Probe Partner',
+        creatorEmail: 'eng@partner.test' }, extra);
+      const STATUS = { code: 'status', displayName: 'Status' };
+
+      let w = await mirror(r, partnerNote({ type: STATUS }));
+      const c = w.comments[0];
+      check('a received typed note shows its type in the header and its code on a marker line',
+            !!c && c.comment.body.indexOf('← received · Status]') !== -1 &&
+              /tsanet-note-id:901\ntsanet-note-type:status(\n|$)/.test(c.comment.body),
+            JSON.stringify(c && c.comment.body), 'header "· Status", line tsanet-note-type:status');
+      const tw = w.tagWrites[0];
+      check('a received typed note then tags the ticket, keeping its existing tags',
+            w.all.length === 2 && w.all[0] === w.all.filter((p) => p.ticket.comment)[0] &&
+              !!tw && JSON.stringify(tw.tags) === '["billing","tsanet_note_status"]' && tw.safe_update === true,
+            JSON.stringify(w.all), 'comment PUT, then tags ["billing","tsanet_note_status"] under safe_update');
+      check('no write relies on additional_tags',
+            w.all.every((p) => !(p.ticket && 'additional_tags' in p.ticket)),
+            JSON.stringify(w.all), 'no additional_tags key');
+
+      w = await mirror(r, partnerNote({ id: 902, creatorEmail: 'me@example.com', type: STATUS }));
+      check("the member's own typed note adds no tag",
+            w.comments.length === 1 && w.tagWrites.length === 0 &&
+              w.comments[0].comment.body.indexOf('→ sent · Status]') !== -1,
+            JSON.stringify(w.all), 'one comment with header "→ sent · Status", no tag write');
+
+      for (const [label, type] of [['an untyped note', undefined], ['a string type', 'status'],
+                                   ['a blank code', { code: '  ', displayName: 'Blank' }]]) {
+        w = await mirror(r, partnerNote({ id: 903, type }));
+        const u = w.comments[0];
+        check(label + ' adds no tag and no type line',
+              !!u && w.tagWrites.length === 0 && u.comment.body.indexOf('tsanet-note-type') === -1 &&
+                u.comment.body.indexOf('· ') === -1,
+              JSON.stringify(w.all), 'one comment, no tag write, no type in header or marker');
+      }
+
+      w = await mirror(r, partnerNote({ id: 904, type: { code: 'Esc-Alpha', displayName: 'Esc' } }));
+      check('a code outside the tag alphabet becomes a valid tag',
+            !!w.tagWrites[0] && w.tagWrites[0].tags.indexOf('tsanet_note_esc_alpha') !== -1,
+            JSON.stringify(w.tagWrites), 'tags include tsanet_note_esc_alpha');
+
+      const r2 = await run('author');
+      r2.exposed.setState({ settings: Object.assign({}, SETTINGS, { shared_author_user_id: '12345' }) });
+      w = await mirror(r2, partnerNote({ id: 905, type: STATUS }));
+      check('the retry without author_id still tags the ticket',
+            w.comments.length === 2 && w.comments[0].comment.author_id === 12345 &&
+              w.comments[1].comment.author_id === undefined &&
+              !!w.tagWrites[0] && w.tagWrites[0].tags.indexOf('tsanet_note_status') !== -1,
+            JSON.stringify(w.all), 'two comment PUTs, the second without author_id, then the tag');
+
+      // Tag writes fire ticket.tags.changed, which reloads the sidebar and
+      // starts another sync, so every note is written before any tag is.
+      r.puts.length = 0;
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 907, type: STATUS }),
+                                    partnerNote({ id: 908 })], 'Us');
+      await drain(20);
+      const order = r.puts.map((p) => (p.ticket.comment ? 'comment' : 'tags'));
+      check('every note is written before the first tag write',
+            JSON.stringify(order) === '["comment","comment","tags"]',
+            JSON.stringify(order), '["comment","comment","tags"]');
+
+      // Two syncs started together (the reload after Add Note overlapping a
+      // ticket.tags.changed reload) mirror a new note once, not twice.
+      r.puts.length = 0;
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 910 })], 'Us');
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 910 })], 'Us');
+      await drain(30);
+      const copies = r.puts.filter((p) => p.ticket.comment &&
+        p.ticket.comment.body.indexOf('tsanet-note-id:910') !== -1).length;
+      check('two overlapping syncs mirror a note once', copies === 1,
+            String(copies) + ' comment(s)', '1 comment');
+
+      // A call made while another runs is not dropped: it runs next and reads
+      // what the first wrote. One call per collaboration, so three overlapping
+      // calls with different notes each mirror their own.
+      r.puts.length = 0;
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 920 })], 'Us');
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 920 }), partnerNote({ id: 921 })], 'Us');
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 922 })], 'Us');
+      await drain(40);
+      const per = [920, 921, 922].map((id) => r.puts.filter((p) => p.ticket.comment &&
+        p.ticket.comment.body.indexOf('tsanet-note-id:' + id + '\n') !== -1 ||
+        (p.ticket.comment && p.ticket.comment.body.endsWith('tsanet-note-id:' + id))).length);
+      check('overlapping syncs run in turn and each note is mirrored once',
+            JSON.stringify(per) === '[1,1,1]', JSON.stringify(per), '[1,1,1]');
+
+      // A tag write that fails is tried again on the next sync, and only then:
+      // a tag missing from an already-mirrored note's ticket (a trigger may
+      // have removed it) is not added back.
+      const tagPuts = (rr) => rr.puts.filter((p) => Array.isArray(p.ticket.tags) &&
+        p.ticket.tags.some((t) => t.indexOf('tsanet_note_') === 0)).map((p) => p.ticket.tags);
+      const rt = await run('addTagTwice');
+      rt.exposed.syncNotesToZendesk([partnerNote({ id: 930, type: STATUS })], 'Us');
+      await drain(30);
+      rt.exposed.syncNotesToZendesk([partnerNote({ id: 930, type: STATUS })], 'Us');
+      await drain(30);
+      const rtTags = tagPuts(rt);
+      check('a failed tag write is retried on the next sync',
+            rtTags.length === 3 && rtTags[2].indexOf('tsanet_note_status') !== -1,
+            JSON.stringify(rtTags), 'two refused writes, then one with tsanet_note_status');
+      const rn = await run(null);
+      rn.exposed.syncNotesToZendesk([partnerNote({ id: 931, type: STATUS })], 'Us');
+      await drain(30);
+      rn.exposed.syncNotesToZendesk([partnerNote({ id: 931, type: STATUS })], 'Us');
+      await drain(30);
+      check('a tag that was written is not written again on the next sync',
+            tagPuts(rn).length === 1, JSON.stringify(tagPuts(rn)), 'one tag write');
+
+      // A note already mirrored past the first 100 comments is found, so it is
+      // not mirrored again and its tag is not queued again.
+      const rl = await run(null);
+      for (let i = 0; i < 150; i++) rl.seeded.push({ plain_body: 'filler ' + i, public: false });
+      rl.seeded.push({ plain_body: '[TSANet Note] old\ntsanet-note-id:940', public: false });
+      const wl = await mirror(rl, partnerNote({ id: 940, type: STATUS }));
+      check('a note mirrored past the first 100 comments is not mirrored again',
+            wl.comments.length === 0 && wl.tagWrites.length === 0,
+            JSON.stringify({ comments: wl.comments.length, tagWrites: wl.tagWrites.length }), 'no comment, no tag write');
+
+      const r3 = await run('addTag');
+      w = await mirror(r3, partnerNote({ id: 906, type: STATUS }));
+      check('a refused tag write leaves the note written',
+            w.comments.length === 1 && w.tagWrites.length === 2,
+            JSON.stringify(w.all), 'one comment PUT, then the tag tried twice (409 retry once)');
+    }
+  }
+
   //     Notes land AFTER the panel has been fitted. renderAll builds each card with a
   //     "Loading notes..." placeholder, loadCollaborations fits, and loadNotes then
   //     replaces the placeholder with the real thread: one card measures 386px at the
@@ -761,6 +937,42 @@ async function main() {
             JSON.stringify({ resizes: r.resizes, atNotesLanded: resizesWhenNotesLanded,
                              firedAfter: after }),
             'at least one resize after the notes were written, not merely during');
+    }
+  }
+
+  //     Document ID (tsanetgit/Zendesk_App#258): the case card shows the contact
+  //     document used to create the case, as "Name (ID)" or whichever half is present,
+  //     and no row when the case carries neither field. The name is partner-controlled text, so it must reach
+  //     the card escaped.
+  {
+    const r = await run(null);
+    if (!r.exposed.renderCard) {
+      check('the case card shows the Document ID',
+            false, '(main.js does not expose renderCard)', 'a Document row');
+    } else {
+      const base = { token: 'probe-token', direction: 'INBOUND', status: 'CLOSED',
+                     submitCompanyName: 'Probe Partner', priority: 'MEDIUM' };
+      const rowOf = (c) => {
+        const m = String(r.exposed.renderCard(c).innerHTML)
+          .match(/card-label">Document<\/span><span[^>]*>([^<]*)</);
+        return m ? m[1] : null;
+      };
+      const both = rowOf(Object.assign({ contactDocumentId: 4567, contactDocumentName: 'Sup<port' }, base));
+      check('the case card shows the Document ID as "Name (ID)", escaped',
+            both === 'Sup&lt;port (4567)', JSON.stringify(both), '"Sup&lt;port (4567)"');
+      const idOnly = rowOf(Object.assign({ contactDocumentId: 4567 }, base));
+      check('a case with only the document id still shows it',
+            idOnly === '4567', JSON.stringify(idOnly), '"4567"');
+      const nameOnly = rowOf(Object.assign({ contactDocumentName: 'Support' }, base));
+      check('a case with only the document name still shows it',
+            nameOnly === 'Support', JSON.stringify(nameOnly), '"Support"');
+      const blankName = rowOf(Object.assign({ contactDocumentId: 4567, contactDocumentName: '  ' }, base));
+      check('a blank document name falls back to the id alone',
+            blankName === '4567', JSON.stringify(blankName), '"4567"');
+      // Regression guard only: this one passes with or without the feature.
+      const none = rowOf(base);
+      check('a case with no document fields shows no Document row',
+            none === null, JSON.stringify(none), 'null');
     }
   }
 

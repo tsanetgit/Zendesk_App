@@ -465,14 +465,30 @@ ZAFClient.init(function(client) {
 Agents should be able to see partner notes in the Zendesk ticket thread without opening the ZAF sidebar. Implement note mirroring using `tsanet-note-id:{id}` markers for deduplication:
 
 ```javascript
+// Every comment, oldest first. Read all pages: a ticket can hold 5,000
+// comments, and a marker past the first page would be missed, so the note
+// would be mirrored again on every sync.
+function getTicketComments(ticketId) {
+  var all = [];
+  function page(after, n) {
+    return client.request({
+      url: '/api/v2/tickets/' + ticketId + '/comments.json?page[size]=100' +
+        (after ? '&page[after]=' + encodeURIComponent(after) : ''),
+      type: 'GET'
+    }).then(function(data) {
+      all = all.concat((data && data.comments) || []);
+      var m = data && data.meta;
+      return m && m.has_more && m.after_cursor && n < 50 ? page(m.after_cursor, n + 1) : all;
+    });
+  }
+  return page(null, 1);
+}
+
 function syncNotesToZendesk(notes, ticketId) {
   if (!notes || !notes.length) return;
   // Fetch existing comments to check what's already been synced
-  client.request({
-    url: '/api/v2/tickets/' + ticketId + '/comments.json?per_page=100',
-    type: 'GET'
-  }).then(function(data) {
-    var existingBodies = (data.comments || []).map(function(c) {
+  getTicketComments(ticketId).then(function(comments) {
+    var existingBodies = comments.map(function(c) {
       return c.plain_body || '';
     });
     // Filter to only notes not yet synced
@@ -693,6 +709,8 @@ Key facts (full recipe in `zis/README.md` Prerequisites 2a–2c):
 ## Auto-Accept and Partner Form Fields (v1.0.69+)
 
 **Inbound customFields are surfaced (`tsanetgit/Zendesk_App#221`).** The collaboration READ (`GET /v1/collaboration-requests/{token}`) carries `customFields[]` (`fieldName`, `value`, `section`, `displayOrder`, `type`) — and it comes back **unordered**: sort by `displayOrder` before display, with numeric coercion (`displayOrder` can arrive as a string). Values can be typed (number/boolean) — `tostring` before rendering. The connector renders non-empty values as rows on the sidebar case card and appends a `Partner form fields:` block to the created ticket's description and first comment (searchable). Both surfaces are shape-guarded, and the guards are load-bearing: in the ZIS flow the jq is `(.collab.customFields // [])[]? | objects` — without it a malformed `customFields` kills `BuildSubmitter`, and `flow_handle_ping` has no `Catch`, so the ticket is never created and the webhook is not redelivered (silent data loss); in the sidebar it is `Array.isArray` plus an object-element filter — a throw there locks the panel on its loading spinner.
+
+**The contact document is shown (`tsanetgit/Zendesk_App#258`).** The sidebar case card has a Document row built from `contactDocumentName` and `contactDocumentId` (`CollaborationRequestStatusDTO`): `Name (ID)`, or whichever half is present, and no row when neither is. The ZIS-created ticket does not carry it.
 
 **Auto-accept ships as an app setting, off by default (`tsanetgit/Zendesk_App#219`).** Two paths with different policies: the `tsanet_auto_accept` checkbox handles the **unconditional** case (the flag substitutes into `BuildSubmitter`'s jq as `AUTO_ACCEPT_MODE` → `on`/`off`, so toggling only takes effect at a bundle redeploy — the deploy screen's Current state card flags toggled-but-not-redeployed; polarity is fail-safe, an unsubstituted bundle evaluates off), and the Zendesk-trigger recipe handles the **conditional** case (trigger sets TSANet Action = Accept at ticket creation; requires field actions; conditions carry the policy). Both go through `action_ts_accept` with the Zendesk ticket id as the bare `caseNumber` and the `tsanet_auto_accept_next_steps` text as `nextSteps` (default "Accepted via Zendesk.", and the same text serves field-action accepts). An in-flow accept failure lands in `AutoAcceptFail`: the ticket gets a manual-accept-needed private comment, the status field stays open, and the case stays OPEN/unresponded on the TSANet side — a failed auto-accept never shows a false accepted state anywhere.
 
