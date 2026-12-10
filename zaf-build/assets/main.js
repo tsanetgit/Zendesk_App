@@ -1456,7 +1456,7 @@ function handleAddNote(token) {
 // note mirrors back internally on the next sync (not suppressed — it matches no
 // public comment). summary = subject, description = details (the #63 convention).
 // priority is omitted: the existing /notes paths (field-action Add Note and the #34
-// public-comment forwarder) post summary-only successfully, so runtime does not
+// public-comment forwarder) post without priority successfully, so runtime does not
 // require it despite the spec marking it required. typeCode (#258) is a code
 // from GET /v1/note-types, sent as { code }; none means no type is sent.
 function sendPartnerNote(token, subject, details, typeCode) {
