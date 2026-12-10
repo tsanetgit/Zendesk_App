@@ -223,6 +223,11 @@ function run(fail, throwOnResize, patch) {
         ? Promise.reject({ status: 409, responseText: 'probe: safe_update conflict' })
         : Promise.resolve({ ticket: {} });
     }
+    // The comments the probe has written, as the note mirror's dedup reads them.
+    if (url.indexOf('/comments.json') !== -1 && type === 'GET') {
+      return Promise.resolve({ comments: puts.filter((p) => p && p.ticket && p.ticket.comment)
+        .map((p) => ({ plain_body: p.ticket.comment.body, public: !!p.ticket.comment.public })) });
+    }
     if (url.indexOf('/api/v2/tickets/') !== -1 && type === 'GET') {
       return Promise.resolve({ ticket: { id: 42, tags: ['billing'], custom_fields: [] } });
     }
@@ -721,6 +726,31 @@ async function main() {
       check('every note is written before the first tag write',
             JSON.stringify(order) === '["comment","comment","tags"]',
             JSON.stringify(order), '["comment","comment","tags"]');
+
+      // Two syncs started together (the reload after Add Note overlapping a
+      // ticket.tags.changed reload) mirror a new note once, not twice.
+      r.puts.length = 0;
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 910 })], 'Us');
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 910 })], 'Us');
+      await drain(30);
+      const copies = r.puts.filter((p) => p.ticket.comment &&
+        p.ticket.comment.body.indexOf('tsanet-note-id:910') !== -1).length;
+      check('two overlapping syncs mirror a note once', copies === 1,
+            String(copies) + ' comment(s)', '1 comment');
+
+      // A call made while another runs is not dropped: it runs next and reads
+      // what the first wrote. One call per collaboration, so three overlapping
+      // calls with different notes each mirror their own.
+      r.puts.length = 0;
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 920 })], 'Us');
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 920 }), partnerNote({ id: 921 })], 'Us');
+      r.exposed.syncNotesToZendesk([partnerNote({ id: 922 })], 'Us');
+      await drain(40);
+      const per = [920, 921, 922].map((id) => r.puts.filter((p) => p.ticket.comment &&
+        p.ticket.comment.body.indexOf('tsanet-note-id:' + id + '\n') !== -1 ||
+        (p.ticket.comment && p.ticket.comment.body.endsWith('tsanet-note-id:' + id))).length);
+      check('overlapping syncs run in turn and each note is mirrored once',
+            JSON.stringify(per) === '[1,1,1]', JSON.stringify(per), '[1,1,1]');
 
       const r3 = await run('addTag');
       w = await mirror(r3, partnerNote({ id: 906, type: STATUS }));

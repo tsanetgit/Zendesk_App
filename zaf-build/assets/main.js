@@ -686,8 +686,8 @@ function loadNotes(token, container, ourCompany) {
 // note that happens to equal an earlier public comment ("Any update?") is never
 // dropped. Notes added via the Add Note action have no matching public comment and
 // still mirror as before.
-function syncNotesToZendesk(notes, ourCompany) {
-  if (!notes || !notes.length) return;
+function syncNotesOnce(notes, ourCompany) {
+  if (!notes || !notes.length) return Promise.resolve();
 
   // Normalize text so a TSANet note (HTML-wrapped) compares equal to the plain
   // Zendesk comment body it was forwarded from.
@@ -695,9 +695,9 @@ function syncNotesToZendesk(notes, ourCompany) {
     return stripHtml(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
-  getTicketId().then(function(ticketId) {
+  return getTicketId().then(function(ticketId) {
     // Fetch existing comments to check which notes are already synced
-    client.request({
+    return client.request({
       url: '/api/v2/tickets/' + ticketId + '/comments.json?per_page=100',
       type: 'GET'
     }).then(function(data) {
@@ -738,11 +738,10 @@ function syncNotesToZendesk(notes, ourCompany) {
 
       // Post each unsynced note as an internal comment, sequentially
       // Type tags (#258) are collected while the notes are written and added
-      // only after the last one: a tag write fires ticket.tags.changed, which
-      // reloads the sidebar and starts another sync, and one starting mid-chain
-      // would mirror the notes not yet written a second time.
+      // only after the last one, so the sidebar reload a tag write causes
+      // (ticket.tags.changed) finds every note of this sync already written.
       var pendingTags = [];
-      unsyncedNotes.reduce(function(chain, note) {
+      return unsyncedNotes.reduce(function(chain, note) {
         return chain.then(function() {
           var d = new Date(note.createdAt);
           var dateStr = d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
@@ -825,6 +824,20 @@ function syncNotesToZendesk(notes, ourCompany) {
 
     }).catch(function() {}); // silent — best-effort
   }).catch(function() {});
+}
+
+// One sync at a time (#258). Two syncs running together each read the ticket's
+// comments before the other writes, so both mirror the same note. Seen on a test
+// instance: the reload after Add Note overlapped a late ticket.tags.changed
+// reload. Calls are queued and run in order, each after the previous one has
+// written its comments and tags, so each reads what the one before it wrote.
+// loadNotes calls this once per collaboration on the ticket, with that case's
+// notes and company, so every queued call runs; none replaces another.
+var _noteSyncChain = Promise.resolve();
+function syncNotesToZendesk(notes, ourCompany) {
+  _noteSyncChain = _noteSyncChain
+    .then(function() { return syncNotesOnce(notes, ourCompany); })
+    .catch(function() {});
 }
 
 // ── Action RBAC (issue #97) ──────────────────────────────────────────────────
