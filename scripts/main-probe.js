@@ -52,6 +52,7 @@ function instrument(src) {
     ' PANEL_MIN_H: (typeof PANEL_MIN_H === "number") ? PANEL_MIN_H : null,' +
     ' PANEL_MAX_H: (typeof PANEL_MAX_H === "number") ? PANEL_MAX_H : null,' +
     ' loadNotes: (typeof loadNotes === "function") ? loadNotes : null,' +
+    ' renderCard: (typeof renderCard === "function") ? renderCard : null,' +
     ' setState: function (o) {' +
     ' if (o.settings !== undefined) settings = o.settings;' +
     ' if (o.currentForm !== undefined) currentForm = o.currentForm;' +
@@ -667,6 +668,42 @@ async function main() {
             JSON.stringify({ resizes: r.resizes, atNotesLanded: resizesWhenNotesLanded,
                              firedAfter: after }),
             'at least one resize after the notes were written, not merely during');
+    }
+  }
+
+  //     Document ID (tsanetgit/Zendesk_App#258): the case card shows the contact
+  //     document used to create the case, as "Name (ID)" or whichever half is present,
+  //     and no row when the case carries neither field. The name is partner-controlled text, so it must reach
+  //     the card escaped.
+  {
+    const r = await run(null);
+    if (!r.exposed.renderCard) {
+      check('the case card shows the Document ID',
+            false, '(main.js does not expose renderCard)', 'a Document row');
+    } else {
+      const base = { token: 'probe-token', direction: 'INBOUND', status: 'CLOSED',
+                     submitCompanyName: 'Probe Partner', priority: 'MEDIUM' };
+      const rowOf = (c) => {
+        const m = String(r.exposed.renderCard(c).innerHTML)
+          .match(/card-label">Document<\/span><span[^>]*>([^<]*)</);
+        return m ? m[1] : null;
+      };
+      const both = rowOf(Object.assign({ contactDocumentId: 4567, contactDocumentName: 'Sup<port' }, base));
+      check('the case card shows the Document ID as "Name (ID)", escaped',
+            both === 'Sup&lt;port (4567)', JSON.stringify(both), '"Sup&lt;port (4567)"');
+      const idOnly = rowOf(Object.assign({ contactDocumentId: 4567 }, base));
+      check('a case with only the document id still shows it',
+            idOnly === '4567', JSON.stringify(idOnly), '"4567"');
+      const nameOnly = rowOf(Object.assign({ contactDocumentName: 'Support' }, base));
+      check('a case with only the document name still shows it',
+            nameOnly === 'Support', JSON.stringify(nameOnly), '"Support"');
+      const blankName = rowOf(Object.assign({ contactDocumentId: 4567, contactDocumentName: '  ' }, base));
+      check('a blank document name falls back to the id alone',
+            blankName === '4567', JSON.stringify(blankName), '"4567"');
+      // Regression guard only: this one passes with or without the feature.
+      const none = rowOf(base);
+      check('a case with no document fields shows no Document row',
+            none === null, JSON.stringify(none), 'null');
     }
   }
 
